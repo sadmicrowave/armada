@@ -67,6 +67,11 @@ jobs_per_day = 20               # the most Claude jobs this worker starts in a U
 turns_per_day = 300             # the most Claude turns the jobs of a UTC day may use in total; reaching it pauses new Claude jobs too. 0 = no limit
 update_days = 7                 # days between automatic updates of the claude tool (it cannot update itself inside a job's jail)
 
+[cache]
+# max_mb = 2048                 # the most file content this worker keeps so a repeat run of a folder needs only what changed, in MB; unset means automatic: the smaller of 2048 and a quarter of its free disk
+
+[packages]
+keep_days = 30                   # software built on this worker for a class (its npm and pip packages) is removed when unused for this many days, and rebuilt on the next run (the result says so); one a job is using is never removed. Under disk pressure the least recently used go first
 [health]
 silent_hours = 24              # a worker whose latest reading is older than this many hours is silent: no new job is placed on it, and a job sent to it with no result by then is lost (queued again only if its class is repeatable)
 
@@ -77,9 +82,20 @@ keep_days = 90                # days the audit trail (ct-run audit) keeps a line
 auto_adopt = true                # on: a profile result that fits is adopted and installed right away, at a terminal, signed with your own approval key (a heavy class waits for your OK each time it runs); off: you adopt each one yourself with ct-admin adopt
 repeat_runs = 3                 # a command you run this many times within repeat_days counts as repeated work worth offloading
 repeat_days = 14                 # the number of days repeat_runs is counted over
+busy_load_ratio = 1.0           # this computer counts as busy when its 5-minute load average divided by its cores is at least this; a busy computer makes a command worth offloading
+busy_min_seconds = 10           # while busy, a command whose usual run takes at least this many seconds is worth offloading
+review_days = 14                # the summary (ct-run offload review) looks at this many days of your command log
+review_top = 5                  # how many commands the summary recommends
+review_min_commands = 20        # fewer commands than this in the window and the summary shows no hours
+review_min_days = 3             # a command log younger than this many days is too short for the summary to show hours
+review_ask_again_days = 30       # a command you answered not now in the review is asked about again after this many days (never: only when you undo it with ct-run offload review --forget)
+import_days = 90                # the one-time import of your past commands (ct-run offload import) reads only the last this many days
+import_max_mb = 200             # a transcript or history file larger than this many MB is not read by the import (it is named)
 recommend_runs = 3             # a worker needs this many successful runs of a pinned command before ct-run offload recommend compares it with the pinned worker
 recommend_hint = true            # on: after ct-run jobs, result or submit, one line says when a command pinned to a worker has run clearly faster on another (see ct-run offload recommend); off: never
 recommend_hint_hours = 24        # the least hours between two of those hint lines; a hint is also shown only once for the same suggestion
+history_hint = true              # on: after ct-run jobs, result or submit, one line says when your own command history holds commands with an offload reason (see ct-run offload review); off: never
+history_hint_hours = 24          # the least hours between two of those hint lines; the same set of commands is said only once
 recommend_gain = 25             # ct-run offload recommend suggests another worker for a pinned command only when its median time is at least this many percent lower
 
 [limits]

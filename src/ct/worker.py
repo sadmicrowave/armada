@@ -20,11 +20,11 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import intake, ledger as ledger_mod, patch as patch_mod, received as received_mod, approvals, claudeflags, guard, jobs, profiling, publishdiag, registry, results, workerstate
+from . import intake, ledger as ledger_mod, patch as patch_mod, received as received_mod, approvals, claudeflags, filecache, guard, jobs, profiling, publishdiag, registry, results, snapshot, workerstate
 from .gitio import FileLock
 from . import refusals
 from .jobs import Reject
-from .packages import PKG_KEEP_DAYS, PrepError, missing_hint
+from .packages import PrepError, missing_hint
 from .jail import Unshare
 from . import plat
 from .runner import MAX_TIMEOUT, class_network, kill_group, run_command
@@ -58,7 +58,9 @@ class Settings:
     prune_days: int = 14
     prune_threshold: int = 200
     pkg_timeout: int = 900
+    pkg_keep_days: int = 30                 # environments built for classes are removed after this many days unused (config packages.keep_days)
     require_netns: bool = True
+    cache_max_mb: int = None                # the most file content kept for repeat runs (None: automatic, see Worker.cache_cap_mb)
     max_job_mb: int = None                  # the largest job file accepted (None: automatic, see Worker.job_ceiling_mb)
     transport: str = "github"               # "direct": the published file limits follow the ceiling instead of the GitHub-era defaults (see Worker.effective_limits)
     disk_reserve: bool = True               # wait instead of starting a job when the disk is nearly full (see Worker.busy_reason)
@@ -69,11 +71,20 @@ class Settings:
     sleep_fetch_s: int = 300                # ... and the fetch pass only really runs this often (0: no sleep mode)
 
 
+class NeedFiles(Exception):
+    """A job whose manifest names files this worker does not hold (it was reset, or cleared old files): not a refusal, the job waits and the client sends exactly these."""
+
+    def __init__(self, hashes):
+        super().__init__(f"{len(hashes)} files missing")
+        self.hashes = sorted(hashes)
+
+
 class Worker:
     def __init__(self, settings, io, lockdown, keeper, packages, *, seclog=None, sensors=None, runner=run_command, log=None, clock=now,
                  home=None, api_key=None, oauth_token=None, signed_approval=None, approvers_file=None, state_facts=None, privileged_call=None, hostname=None, jail=None, is_job_process=None, spawn=None, find_program=None, loadavg=None):
         self.s, self.io, self.lock, self.keeper, self.pkgs = settings, io, lockdown, keeper, packages
         self.claude_flags = claudeflags.flags
+        self._leases = {}                         # job id -> the shared environment it holds (released when the job ends)
         self.sensors = sensors
         self.runner, self.clock = runner, clock
         self.log = log or (lambda msg: None)
@@ -97,6 +108,7 @@ class Worker:
         self.received = received_mod.Received(self.state, clock=lambda: self.clock()) if settings.transport == "direct" else None      # the record of jobs the mailbox key sent (F4)
         for d in ("done", "approved", "notified", "work", "queued", "running", "fetching", "finished", "inbox", "quarantine", "output"):
             (self.state / d).mkdir(parents=True, exist_ok=True)
+        self.cache = filecache.FileCache(self.state / "filecache", self.cache_cap_mb(), clock=time.time)
         (self.state / "quarantine").chmod(0o700)
         (self.state / "output").chmod(0o700)
 
@@ -115,6 +127,13 @@ class Worker:
         one JSON file that is staged in memory, so memory bounds it until files are streamed to disk). A reading that is missing does not limit."""
         snap = self.snapshot()
         return intake.ceiling_mb(self.s.max_job_mb, snap.get("disk_free_gb"), snap.get("mem_available_mb"))
+
+    def cache_cap_mb(self):
+        """The most file content kept for repeat runs, in MB: the owner's cache.max_mb, or automatically the smaller of 2048 and a quarter of the free disk."""
+        if self.s.cache_max_mb:
+            return int(self.s.cache_max_mb)
+        free = plat.disk_free_gb(self.state)
+        return 2048 if free is None else int(max(16, min(2048, free * 1000 / 4)))
 
     def unpacked_cap_mb(self):
         """The most a compressed job may unpack to, in MB: a quarter of the free disk, half of the free memory (the files are held in memory) and 10 times the job-file ceiling (text shrinks 5 to 10 times). Zip-bomb guard, finding F5."""
@@ -356,7 +375,51 @@ class Worker:
         self.io.publish_file("security.json", json.dumps(st, indent=2) + "\n", "security: " + ("LOCKED" if st["locked"] else "clear"))
 
     # ---- validation (runs at intake and again at exec, on the snapshot) ----
-    def _validate(self, jid, raw, reg, res):
+    def _manifest_files(self, jid, job, cls, limits, run):
+        """{name: text} for a job that carries a manifest instead of files: the blobs it brought (and any top-up) are stored under the hash the worker computes, then every file is read back from the cache and checked
+        again. A file the worker lacks is NeedFiles (at intake) or a refusal (at exec, where nothing can be asked). Nothing runs on a file that does not match its hash."""
+        if "files" in job or "files_z" in job:
+            raise refusals.refuse("files.manifest.invalid", detail="the job carries its files twice, as a manifest and as files")
+        if not cls.get("accepts_files"):
+            raise refusals.refuse("files.not_accepted")
+        manifest = snapshot.check_manifest(job["manifest"], cls.get("kind", "command"))
+        if job.get("snapshot") != snapshot.snapshot_id(manifest):
+            raise refusals.refuse("files.manifest.invalid", detail="the file list does not match its own id")
+        fl = limits["files"]
+        total = sum(e["size"] for e in manifest.values())
+        if len(manifest) > fl["snapshot_count"] or total > fl["snapshot_total_kb"] * 1000:
+            raise refusals.refuse("files.set.too_big", count=plural(len(manifest), "file"), kb=total // 1000, limit=fl["snapshot_total_kb"])
+        wanted = set(snapshot.hashes(manifest))
+        if not run:
+            blobs = job.get("blobs") or {}
+            if not isinstance(blobs, dict) or not all(isinstance(t, str) for t in blobs.values()):
+                raise refusals.refuse("files.manifest.invalid", detail="the blobs are not a set of texts")
+            for h, text in blobs.items():
+                if h in wanted:
+                    self.cache.put(text, claimed=h)                         # stored under the hash the worker computes; a file the list does not name is never stored
+                elif snapshot.blob_hash(text) != h:
+                    raise refusals.refuse("files.cache.hash_mismatch", claimed=str(h)[:16], actual=snapshot.blob_hash(text)[:16])
+            if self.cache.missing(sorted(wanted)):
+                try:
+                    extra = json.loads((self.io.blobs_bytes(jid) or b"{}").decode("utf-8", "replace"))
+                except ValueError:
+                    extra = {}
+                for h, text in (extra.items() if isinstance(extra, dict) else ()):
+                    if h in wanted and isinstance(text, str):
+                        self.cache.put(text, claimed=h)
+        files = {}
+        for name, e in sorted(manifest.items()):
+            text = self.cache.get(e["sha256"])
+            if text is None:
+                if run:
+                    raise refusals.refuse("files.cache.damaged", hash=e["sha256"][:16])
+                raise NeedFiles(self.cache.missing(sorted(wanted)) or [e["sha256"]])
+            if len(text.encode("utf-8")) != e["size"]:
+                raise refusals.refuse("files.manifest.invalid", detail=f"{name!r} is not the size the list says")
+            files[name] = text
+        return files
+
+    def _validate(self, jid, raw, reg, res, run=False):
         jobs.check_id(jid)
         try:
             job = json.loads(raw)
@@ -374,6 +437,11 @@ class Worker:
         cls = (reg.get("classes") or {}).get(cname)
         if cls is None:
             raise refusals.refuse("job.class.unknown", name=cname)
+        if "manifest" in job:                                               # a folder as a manifest of hashes: the files come from the cache, and only the folder as a whole is limited by the snapshot caps
+            files_in = self._manifest_files(jid, job, cls, limits, run)
+            fl = limits["files"]
+            limits = {**limits, "files": {**fl, "max_count": fl["snapshot_count"], "max_total_kb": fl["snapshot_total_kb"]}}
+            job = {**{k: v for k, v in job.items() if k not in ("manifest", "blobs", "snapshot")}, "files": files_in, "manifest": job["manifest"]}
         jobs.check_age(job, self.s.max_age_s, self.clock)
         params = job.get("params") or {}
         if not isinstance(params, dict):
@@ -425,7 +493,7 @@ class Worker:
         res = {"id": jid, "class": None, "status": "rejected", "started": None, "finished": None, "exit_code": None, "output": "", "note": ""}
         job = kind = None
         try:
-            job, cls, kind, argv, prompt, files, meta = self._validate(jid, raw, reg, res)
+            job, cls, kind, argv, prompt, files, meta = self._validate(jid, raw, reg, res, run=run)
             # a profile run executes a command nobody has seen before, so it ALWAYS needs approval
             if (kind in ("profile", "privileged") or cls.get("tier", "approve") != "auto") and not (kind == "profile" and self.profile_runs_unapproved()) \
                     and not self._approved(jid, digest, signed_only=(kind == "privileged")):
@@ -456,6 +524,9 @@ class Worker:
                 self._record_received(jid, raw, "started_unapproved" if kind == "profile" and self.profile_runs_unapproved() else "queued", job, kind)
                 return
             self._execute(jid, job, cls, kind, argv, prompt, files, meta, reg, res)
+        except NeedFiles as e:
+            self._needs_files(jid, res, e.hashes)
+            return
         except Reject as e:
             res.update(status="rejected", note=str(e))
             if getattr(e, "code", None):
@@ -467,6 +538,15 @@ class Worker:
             if not run:
                 self._record_received(jid, raw, "error", job, kind)
         self._finish(res, run)
+
+    def _needs_files(self, jid, res, hashes):
+        """Say once (again only when the list changes) which files this worker needs, and leave the job waiting: no `done` mark, so the next pass looks again, and a top-up from the client lets it go on."""
+        marker = self._p("notified", f"{jid}.needs")
+        if marker.exists() and marker.read_text() == ",".join(hashes):
+            return
+        note = str(refusals.refuse("files.cache.missing", count=plural(len(hashes), "file")))
+        if self.io.publish({**res, "status": "needs-files", "needs": hashes, "note": note}):
+            marker.write_text(",".join(hashes))
 
     def _record_received(self, jid, raw, outcome, job=None, kind=None, code=""):
         """Direct only: write the worker's own record that this job arrived and what was done with it (src/ct/received.py). A failure to write it is logged, never fatal."""
@@ -515,26 +595,48 @@ class Worker:
             real, prep_fail = self.tool_folders(cls["tools"])
             if real:
                 extra = {**(extra or {}), "PATH": ":".join(real + ([extra["PATH"]] if extra and extra.get("PATH") else []))}
+        if kind == "command" and cls.get("packages") and self.pkgs.needs_env(cls["packages"]):
+            acq, prep_fail = self._environment(jid, cls["packages"], res, kind)
+            if acq and not prep_fail:
+                rt = acq.rt
+                extra = {**rt["vars"], **(extra or {}), "PATH": ":".join(rt["path"] + ([extra["PATH"]] if extra and extra.get("PATH") else []))}
+                found = shutil.which(argv[0], path=":".join(rt["path"] + [SAFE_PATH])) if "/" not in argv[0] else None
+                if found:
+                    argv = [found] + argv[1:]                      # the very binary the environment provides, not whatever the worker's PATH says
+                run_argv = argv
         if kind == "profile":
             rules = registry.profiling_rules(reg)
             limits = profiling.profile_limits(rules, self.mem_total())
             search, fetched_path = SAFE_PATH, []
             if meta.get("packages"):
                 self.io.publish({**res, "status": "running", "note": "approved; fetching packages on the worker"})
-                try:
-                    rt = self.pkgs.prepare(jid, meta["packages"], on_step=lambda text: self._p("fetching", jid).write_text(json.dumps({"step": text})))
+                acq, prep_fail = self._environment(jid, meta["packages"], res, kind, prefix="package preparation failed: ")
+                if acq and not prep_fail:
+                    rt = acq.rt
                     fetched_path, search = rt["path"], ":".join(rt["path"] + [SAFE_PATH])
                     extra = {"PATH": ":".join(rt["path"]), **rt["vars"]}
-                except PrepError as e:
-                    prep_fail = f"package preparation failed: {e}"
-                finally:
-                    self._p("fetching", jid).unlink(missing_ok=True)
             # run the very binary that was validated (the system path plus the throwaway folder), not whatever the worker's PATH says
             found = shutil.which(argv[0], path=search) if "/" not in argv[0] else argv[0]
             if not found and not prep_fail:
                 prep_fail = f"{argv[0]!r} was not found, even after fetching the packages." + missing_hint(fetched_path)
             run_argv = [found or argv[0]] + argv[1:]
         return run_argv, extra, limits, prep_fail
+
+    def _environment(self, jid, pkgs, res, kind, prefix=""):
+        """(the shared environment held for this job, failure text or None). The hold is released when the job ends. A command job whose environment cannot be built ends as
+        `needs-environment` (the job did not run, and the class is not marked unable to run here)."""
+        label = res.get("class") or "this class"
+        try:
+            acq = self.pkgs.acquire(pkgs, on_step=lambda text: self._p("fetching", jid).write_text(json.dumps({"step": text})), label=label)
+        except PrepError as e:
+            if kind == "command":
+                res["env_failed"] = e.code or "env.rebuild.failed"
+            return None, prefix + str(e)
+        finally:
+            self._p("fetching", jid).unlink(missing_ok=True)
+        self._leases[jid] = acq
+        res["environment"] = {"rebuilt": bool(acq.note), "build_s": acq.seconds}
+        return acq, None
 
     def _run_privileged(self, jid, cls, reg):
         """Ask the root helper to run the class's action. The helper decides: it is given the exact job file and the signed approval and believes nothing else.
@@ -550,6 +652,14 @@ class Worker:
         return status, ans.get("exit_code"), ans.get("output") or "", {}, ans.get("note") or ""
 
     def _execute(self, jid, job, cls, kind, argv, prompt, files, meta, reg, res):
+        try:
+            self._execute_inner(jid, job, cls, kind, argv, prompt, files, meta, reg, res)
+        finally:
+            lease = self._leases.pop(jid, None)
+            if lease:
+                lease.release()                                  # the environment may be pruned again once no job holds it
+
+    def _execute_inner(self, jid, job, cls, kind, argv, prompt, files, meta, reg, res):
         wd = self._p("work", jid)
         wd.mkdir(parents=True, exist_ok=True)
         res["started"] = iso(self.clock())
@@ -567,7 +677,9 @@ class Worker:
             if not target.resolve().is_relative_to(base):                       # the second defence, on the path actually written: the name check (jobs.file_name_problem) is the first
                 raise refusals.refuse("files.name.path", name=name, reason="it would be written outside the job's folder")
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content)
+            target.write_bytes(content.encode("utf-8"))                         # exactly the bytes that were hashed: no newline translation
+            if ((job.get("manifest") or {}).get(name) or {}).get("mode") == "755":
+                target.chmod(0o755)
         returns_patch = kind == "claude" and cls.get("returns") == "patch"
         before, before_notes = patch_mod.snapshot(wd) if returns_patch else ({}, [])      # what the folder held when the job began: the patch is the difference from this
         self.io.publish({**res, "status": "running", "note": f"approved; running on {self.s.product} now"})   # so the client can tell it was picked up
@@ -578,7 +690,7 @@ class Worker:
         else:
             run_argv, extra, limits, prep_fail = self._command_for(jid, cls, kind, argv, prompt, meta, reg, res)
             if prep_fail:
-                st, rc, out, metrics, note = "error", None, "", {}, prep_fail
+                st, rc, out, metrics, note = ("needs-environment" if res.pop("env_failed", None) else "error"), None, "", {}, prep_fail
             else:
                 st, rc, out, metrics, note = self.runner(run_argv, self.time_limit(cls, job, reg), wd, home=self.home, claude=(kind == "claude"),
                                                          marker=self._p("running", jid), limits=limits, network=class_network(cls), extra_env=extra,
@@ -595,8 +707,10 @@ class Worker:
         if summarised:
             self.keeper.keep(jid, out)                       # a failed command: send back only its error messages, not the stack traces
             shaped = results.failure_summary(out, where=f"on {self.s.product}")
-            shape_note = "; ".join(x for x in (shape_note, f"only the error lines were sent; the full output is on {self.s.product}") if x)
+            shape_note = "; ".join(x for x in (shape_note, results.kept_output_note(self.s.product, jid)) if x)
         res.update(status=st, exit_code=rc, output=guard.scrub(shaped, self.limits["output_max_chars"]), metrics=metrics)
+        held = self._leases.get(jid)
+        note = "; ".join(x for x in (note, held.note if held else None) if x)         # the one line saying the packages were rebuilt and what it cost
         if note or shape_note:
             res["note"] = "; ".join(x for x in (note, shape_note) if x)
         allow, tokens = set(cls.get("output_allow") or []), guard.canary_tokens(self.state)
@@ -616,17 +730,15 @@ class Worker:
             self.learn_speed(st, metrics, meta)
             shutil.rmtree(wd, ignore_errors=True)            # a profiled command may leave a lot behind
             if meta.get("packages"):
-                pv, env_dir = res["profile"], self.pkgs.env_root / jid
+                pv, env_dir = res["profile"], (self._leases[jid].path if jid in self._leases else self.pkgs.env_root / jid)
                 if pv["verdict"] == "fits":
                     pv["entry"]["run"] = [self.pkgs.promote_path(x, env_dir) if i == 0 else x for i, x in enumerate(pv["entry"]["run"])]
                     pv["entry"]["packages"] = self.pkgs.resolve(env_dir, meta["packages"])      # pinned to what was just fetched
-                    if any(p.startswith("pip:") for p in meta["packages"]):
-                        pv["entry"]["env"] = {"PYTHONPATH": str(self.s.tools_root / "pip")}
-                    pv["packages_note"] = (f"the packages are in a throwaway folder on {self.s.product} (deleted after {plural(PKG_KEEP_DAYS, 'day')}); "
-                                           "applying the registry entry installs them for real")
+                    pv["packages_note"] = (f"the npm and pip packages are in an environment on {self.s.product}, kept while it is used and removed after {plural(self.s.pkg_keep_days, 'unused day')} "
+                                           "(rebuilt on the next run); applying the registry entry installs any apt packages for real")
                 else:
-                    self.pkgs.drop_env(jid)
-                    pv["packages_note"] = "the throwaway folder with the packages was deleted; nothing was installed"
+                    pv["packages_note"] = (f"the packages stay in an environment on {self.s.product} for {plural(self.s.pkg_keep_days, 'unused day')}, then are removed; "
+                                           "nothing was installed on the system")
 
     # ---- watchdog, kill, cancel ----
     @staticmethod
@@ -792,6 +904,68 @@ class Worker:
         jobs.check_id(jid)
         self.process(self._p("queued", f"{jid}.json"), self.load_registry(), run=True)
 
+    def pinned_hashes(self):
+        """The file hashes that a job still to run needs: its file may not be evicted."""
+        keep = set()
+        for f in self._p("inbox").glob("*.json"):
+            if self._p("done", f.stem).exists():
+                continue
+            try:
+                keep.update(snapshot.hashes((json.loads(f.read_text()) or {}).get("manifest") or {}))
+            except (OSError, ValueError, AttributeError):
+                pass
+        return keep
+
+    def prune_cache(self, due_s=0):
+        """Keep the file cache within its cap, least recently used first, never a file a waiting job needs. Under disk pressure (free space below the reserve) everything not pinned goes. At most once every `due_s`."""
+        stamp = self._p("cache-prune.stamp")
+        try:
+            if due_s and time.time() - stamp.stat().st_mtime < due_s:
+                return []
+        except OSError:
+            pass
+        stamp.touch()
+        self.cache.max_mb = self.cache_cap_mb()
+        free = plat.disk_free_gb(self.state)
+        if free is not None and self.s.disk_reserve and free < self.disk_reserve_gb():
+            self.cache.max_mb = 0
+        if self.cache.total_bytes() <= self.cache.max_bytes:
+            return []
+        gone = self.cache.evict(self.pinned_hashes())
+        if gone:
+            self.log(f"file cache: removed {len(gone)} least recently used files to stay within {self.cache.max_mb:g} MB")
+        return gone
+
+    def environments_info(self):
+        """What the worker publishes about its package environments: how many are kept, their size, the keep_days setting, and apt packages left by retired classes."""
+        try:
+            left = len(self.pkgs.manifest.leftovers({pk[4:] for c in (registry.parse(self.s.registry_path.read_text()).get("classes") or {}).values()
+                                                     for pk in c.get("packages") or [] if pk.startswith("apt:")}))
+        except (OSError, ValueError):
+            left = 0
+        keys = self.pkgs.envs.keys()
+        return {"count": len(keys), "mb": round(self.pkgs.envs.total_mb()), "keep_days": self.s.pkg_keep_days, "apt_left": left}
+
+    def prune_envs(self):
+        """Remove shared environments unused for packages.keep_days (never one a job holds), report apt packages left by retired classes, and under disk pressure
+        (free space below the reserve) evict the least recently used environments first; the file cache goes after them (prune_cache)."""
+        rep = self.pkgs.prune_old_envs(self.s.pkg_keep_days)
+        if rep.text():
+            self.log("environments: " + rep.text())
+        free = plat.disk_free_gb(self.state)
+        if free is not None and self.s.disk_reserve and free < self.disk_reserve_gb():
+            gone = self.pkgs.envs.evict_lru((self.disk_reserve_gb() - free) * 1000)
+            if gone:
+                self.log(f"environments: disk nearly full ({free:.1f} GB free); removed {plural(len(gone), 'least recently used environment')} ({sum(mb for _, mb in gone):.0f} MB)")
+        try:
+            left = self.pkgs.apt_leftovers(registry.parse(self.s.registry_path.read_text()))      # read only: load_registry also resets the limits
+        except (OSError, ValueError):
+            left = []
+        if left and left != getattr(self, "_reported_leftovers", None):
+            self._reported_leftovers = left
+            self.log("environments: " + self.pkgs.apt_leftover_text(left))
+        return rep
+
     def clean_work(self, days=3):
         cutoff = time.time() - days * 86400
         for old in self._p("inbox").glob("*.json"):          # finished jobs' snapshots; unfinished ones are kept
@@ -800,7 +974,8 @@ class Worker:
                     old.unlink()
             except OSError:
                 pass
-        self.pkgs.prune_old_envs()
+        self.prune_envs()
+        self.prune_cache(due_s=600)
         self.keeper.prune()
         for d in self._p("work").iterdir():
             try:
@@ -828,7 +1003,7 @@ class Worker:
             approvers = approvals.fingerprints(Path(self.approvers_file).read_text()) if self.approvers_file else []
         except OSError:
             approvers = []
-        stamp, mark = f"{digest}:{total}:{isolated}:{self.jail.name}:{','.join(approvers)}:{self.job_ceiling_mb() // 64}:{self.unpacked_cap_mb() // 256}:compress1:{self.s.transport}:{self.s.isolation_purpose}:{self.speed()}", self._p("registry.sha")      # (the ceiling moves with free disk: a coarse step, so it is republished when it really changes)
+        stamp, mark = f"{digest}:{total}:{isolated}:{self.jail.name}:{','.join(approvers)}:{self.job_ceiling_mb() // 64}:{self.unpacked_cap_mb() // 256}:compress1:cache1-{self.cache.epoch}:{self.s.transport}:{self.s.isolation_purpose}:{self.speed()}", self._p("registry.sha")      # (the ceiling moves with free disk: a coarse step, so it is republished when it really changes)
         if mark.exists() and mark.read_text() == stamp:
             return False
         classes = {}
@@ -852,7 +1027,9 @@ class Worker:
         for name in classes:                                      # when each class first appeared on this worker (a class that was already here when this was added gets that day)
             classes[name]["installed"] = known.get(name) or when
         info = {"updated": when, "registry_sha256": digest, "mem_total_mb": total, "capacity": self.s.capacity, "classes": classes,
-                "profiling": registry.profiling_rules(reg), "limits": self.effective_limits(reg), "compress": {"codec": jobs.CODEC, "max_unpacked_mb": self.unpacked_cap_mb()}, "job_network_isolation": isolated, "job_jail": self.jail.name,
+                "profiling": registry.profiling_rules(reg), "limits": self.effective_limits(reg), "compress": {"codec": jobs.CODEC, "max_unpacked_mb": self.unpacked_cap_mb()},
+                "cache": {"version": 1, "epoch": self.cache.epoch, "max_mb": self.cache.max_mb},          # the worker keeps files by hash: a client may send a manifest and only what it lacks; a new epoch means it was reset
+                "job_network_isolation": isolated, "job_jail": self.jail.name,
                 "profile_time": self.profile_time_info(reg),       # what a profile run's time limit is built from (the client checks a request against it)
                 "approvers": approvers}              # fingerprints of the keys whose signed approvals this worker accepts
         if self.io.publish_file("registry.json", json.dumps(info, indent=2) + "\n", "registry info"):
@@ -867,7 +1044,7 @@ class Worker:
         if self.state_facts is None:
             return False
         try:
-            env, doc = workerstate.build(snapshot=self.snapshot(), registry=reg, extra={**self.state_facts(), "job_ceiling_mb": self.job_ceiling_mb(), "profile_approval": "none" if self.profile_runs_unapproved() else "required", "profile_time": self.profile_time_info(reg), "claude_budget": self.ledger.summary()}, jail=self.jail, locked=bool(self.lock.locked()), now_iso=iso(self.clock()))
+            env, doc = workerstate.build(snapshot=self.snapshot(), registry=reg, extra={**self.state_facts(), "job_ceiling_mb": self.job_ceiling_mb(), "profile_approval": "none" if self.profile_runs_unapproved() else "required", "profile_time": self.profile_time_info(reg), "claude_budget": self.ledger.summary(), "environments": self.environments_info()}, jail=self.jail, locked=bool(self.lock.locked()), now_iso=iso(self.clock()))
             stamp, key = self._p("worker-state.stamp"), workerstate.digest(env)
             try:
                 last = json.loads(stamp.read_text())

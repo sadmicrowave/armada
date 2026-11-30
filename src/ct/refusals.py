@@ -223,6 +223,14 @@ define("job.packages.plan", "placement", "The packages a job asks for must be in
        steps=["Name each package like apt:jq, npm:eslint or pip:requests on ct-run offload profile."])
 
 # ---- what the client does before sending ----
+define("files.dir.empty", "policy", "A job that runs on no files answers a question about nothing, so a folder whose rules leave nothing to send is refused, with the rule that decided.",
+       "There is nothing to send from this folder", "No file in the folder was left to send. Decided by {decided}; {left} left out.", who="client",
+       steps=["Open the folder's `.gitignore` and remove the rule that hides everything, or loosen `--include` and `--exclude`.", "To see what was left out by rule, read the note above."])
+define("files.dir.missing", "error", "A folder that is not there is said to be missing, not reported as an empty selection, so a recipe used from another folder points at the real cause.",
+       "That folder does not exist here", "The folder is not below the one you are in, or it was moved or deleted.", who="client",
+       steps=["Run the command from the folder the class was profiled in.", "Or name the folder yourself: `ct-run submit <class> --dir <folder>`."])
+define("pack.recipe.file_missing", "error", "A saved recipe may name single files; one that is gone is reported by name instead of stopping with a stack trace.",
+       "A file this class was profiled with is missing", "{reason}", who="client", steps=["Run the command from the folder the class was profiled in.", "Or send the files yourself: `ct-run submit <class> --dir <folder>`."])
 define("files.incomplete", "policy", "A test or any job run on part of the files answers a question about something else, so the person decides whether to go on without the files that could not be sent.",
        "Some files could not be sent", "{count} could not be sent, so the job would run on an incomplete set of files", who="client",
        steps=["Make the files listed above sendable or leave them out with --include, then run the same command again.", "Or run the same command again with --send-incomplete to send the rest."])
@@ -457,6 +465,10 @@ define("win.arg.task", "security", "A task name is plain, so it is safe inside a
 define("win.arg.arguments", "security", "A task's arguments are plain text: nothing a shell or PowerShell would read as more.", "Those are not arguments the task will run", "not arguments this will run: {value!r}", who="client")
 define("packages.list.invalid", "format", "A job's packages are a short list of fully named packages, so what the worker installs is known before it runs.", "The package list is not valid",
        "packages must be a list of at most {limit} entries like 'apt:jq', 'npm:eslint', 'pip:pyflakes'", who="both")
+define("packages.markers.too_many", "policy", "The packages a folder's marker files propose are never cut to fit: a list that is too long is reported, so the job never runs without software the person was told about.",
+       "The folder's marker files propose too many packages", "They propose {count} packages and a job takes at most {limit}.", who="client")
+define("profile.markers.none", "error", "--use-detected-packages needs a folder to read the marker files from, so it never installs something the person was not shown.",
+       "There is nothing detected to use", "No folder was given, or it has no marker file that proposes packages.", who="client")
 define("packages.spec.invalid", "format", "A package is named by where it comes from and what it is called.", "A package is not valid",
        "bad package {name!r}: use apt:<name>, npm:<name>[@version] or pip:<name>[==version]", who="both")
 define("registry.file.unreadable", "error", "The real error text of a registry file that cannot be read.", "The registry file cannot be read", "cannot read {path}: {reason}", who="both")
@@ -563,3 +575,51 @@ define("files.unpack.no_room", "limit", "The worker checks free disk before it u
 define("files.unpack.unreadable", "format", "Compressed data that cannot be read exactly as sent is never run.", "The compressed files could not be read",
        "the compressed files could not be unpacked: {detail}", depends="the worker release that can unpack (the one that publishes `compress`)",
        steps=["Send it again: ct-run submit does the compression itself, so a damaged copy is not repeated.", "Or add --no-compress to the same command."])
+
+# ---- delta sync: a folder as a manifest of hashes plus the files the worker lacks (design: docs/design/WORKSPACE-JOBS.md, "Built: delta sync") ----
+define("files.manifest.invalid", "format", "A manifest that is not exactly a set of named files with hashes, sizes and modes, or that does not match its own id or its blobs, is never run: the job could otherwise run on files nobody approved.",
+       "The file list of this job is not valid", "the file list is not valid: {detail}", depends="the worker release that publishes `cache` in registry.json",
+       steps=["Send the job again with ct-run submit, which builds the list itself.", "Or send every file again, ignoring what the worker is thought to hold: add --resend-all to the same command."])
+define("files.cache.hash_mismatch", "security", "A file is stored under the hash the worker computes from its content, so a sender cannot plant content under the name (hash) of another file.",
+       "A file does not match its hash", "a file was sent under hash {claimed}... but its content hashes to {actual}...; nothing was stored and the job was refused", depends="the worker release that publishes `cache` in registry.json",
+       steps=["Send the job again with ct-run submit: it hashes the files itself, so a damaged copy is not repeated.", "If it happens again on the same files, run ct-admin status for the worker and look at its security log."])
+define("files.cache.damaged", "error", "A file kept on the worker that no longer matches its hash (disk damage, or something changed it) is never run: the result would be wrong without saying so.",
+       "A file kept on the worker was damaged", "a file this job needs (hash {hash}...) no longer matches what was stored, so the job did not run; the damaged copy was removed", depends="the worker release that publishes `cache` in registry.json",
+       steps=["Send the job again with every file: add --resend-all to the same ct-run submit command.", "If it keeps happening, check the worker's disk with ct-admin status."])
+define("files.cache.missing", "error", "A worker that was reset or that evicted a file cannot run on files it does not have, so it says which it lacks and the client sends exactly those, with no new approval.",
+       "The worker needs some files again", "the worker does not hold {count} of this job's (it was reset, or it cleared old files to make room); this computer sends them when it next looks at the job, and the job then runs", who="both",
+       depends="the worker release that publishes `cache` in registry.json", config="cache.max_mb on the worker",
+       steps=["Run ct-run result JOB: it sends the missing files and the job then runs.", "Or send every file again: add --resend-all to the same ct-run submit command."])
+define("files.cache.source_changed", "error", "The worker needs files that this computer no longer has in the form that was approved; sending the changed ones would run a different job than the one approved.",
+       "Some files changed since the job was sent", "{count} the worker needs have changed or gone on this computer since the job was sent, so they cannot be sent for this job", who="client",
+       depends="the worker release that publishes `cache` in registry.json", steps=["Send the job again: run the same ct-run submit command with --resend-all added."])
+
+# ---- shared environments: packages kept on a worker, removed after packages.keep_days unused, rebuilt on the next use (design: docs/design/WORKSPACE-JOBS.md, "Environment lifecycle") ----
+define("env.rebuild.failed", "error", "A job is never run with missing software: when the packages cannot be fetched (they were removed after a long idle time, or never built) the job does not start and is not marked as unable to run here.",
+       "The packages for a class could not be fetched", "The packages for `{label}` {state}: {detail}. Check that the worker can reach the package servers, then send the job again.",
+       depends="the worker release that keeps shared environments (the one with packages.keep_days)", config="packages.keep_days on the worker",
+       steps=["Send the job again once the worker can reach the package servers (the tool's own error is in the message).", "Run ct-admin status for the worker to see whether it is online and has free disk."])
+define("env.rebuild.timeout", "limit", "Fetching packages has its own time limit and is not charged to the job's, so a slow first fetch cannot make a good job look like it timed out; when it runs out the job does not start.",
+       "Fetching the packages took too long", "Rebuilding the packages for `{label}` took longer than {minutes} min, so the job did not start. Send it again to try again.",
+       depends="the worker release that keeps shared environments (the one with packages.keep_days)",
+       steps=["Send the job again with the same command: the fetch starts over.", "If it keeps happening, check the worker's connection to the package servers with ct-admin status."])
+define("env.rebuild.no_space", "error", "A rebuild that cannot fit on the disk would fail half way and leave the machine full, so it is refused before it starts after freeing what could be freed.",
+       "Not enough free disk to fetch the packages", "Not enough free space to rebuild the packages for `{label}` (need {need} MB, have {have} MB); freed {freed} MB of the oldest unused environments and it is still too little.",
+       depends="the worker release that keeps shared environments (the one with packages.keep_days)", config="packages.keep_days on the worker (a smaller number frees space sooner)",
+       steps=["Free some disk on the worker, or send the job to a worker with more room.", "Or lower packages.keep_days on the worker so unused environments go sooner."])
+
+# ---- the offload review summary (design: docs/design/WORKSPACE-JOBS.md, "The offload review flow") ----
+define("review.log.unreadable", "error", "The summary reads only this computer's own command log; when that cannot be read it says so with the system's own words instead of showing numbers made from nothing.",
+       "The command log could not be read", "{reason}", who="client",
+       steps=["Open the log file named above and make it readable by you (it is your own file).", "Or delete it with the second command below: the hooks start a new log from the next command."])
+
+# ---- the offload review: register what the history recommends (design: docs/design/WORKSPACE-JOBS.md) ----
+define("review.forget.unknown", "error", "Forgetting an answer is by the number the list shows, so one command is undone and never a wrong one.", "No command has that number",
+       "The numbers come from the list of commands you answered no to.", who="client", steps=["List them with the command below, then use a number from it."])
+define("review.answers.unreadable", "error", "The remembered answers are only a convenience; when the file is damaged the review starts them again and says so instead of stopping.",
+       "Your remembered answers could not be read", "They are started again from nothing.", who="client", steps=["Nothing to do: the review asks again about the commands you had answered."])
+
+# ---- the first-day data: the one-time import of past shell commands (docs/design/WORKSPACE-JOBS.md) ----
+define("import.log.unwritable", "error", "The one-time import adds rows to the private command log; when that cannot be written the import says so with the system's own words.",
+       "The command log could not be written to", "{reason}", who="client",
+       steps=["Make the log file named above writable by you (it is your own file), then run the import again."])

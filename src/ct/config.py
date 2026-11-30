@@ -234,6 +234,12 @@ SCHEMA = {
         "max_temp_c": (None, _int(40, 110), "do not start a job when the hottest core is above this"),
         "max_job_mb": (None, _int(1, 1000000), "the largest job file this worker accepts, in MB; unset means automatic: the smallest of a quarter of its free disk, a quarter of its free memory and 1024 MB"),
     },
+    "cache": {
+        "max_mb": (None, _int(16, 1000000), "the most file content this worker keeps so a repeat run of a folder needs only what changed, in MB (least recently used goes first, never a file a waiting job needs); unset means automatic: the smaller of 2048 and a quarter of its free disk"),
+    },
+    "packages": {
+        "keep_days": (30, _int(1, 3650), "software built on this worker for a class (its npm and pip packages) is removed when it has not been used for this many days, and rebuilt on the next run (the result says so); one that a job is using is never removed. Under disk pressure the least recently used go first"),
+    },
     "isolation": {
         "require_netns": (True, _bool, "refuse to run a no-network job if the machine cannot isolate it (leave on)"),
         "purpose": ("tenta-only", _enum("tenta-only", "shared", "special-use"), "what this computer is used for. tenta-only: a computer only for this (every protection is offered). shared: other people or services use it too, so only protections that affect tenta's own jobs are the default. special-use: for example a tools box, with tool folders (isolation.mode becomes relaxed)"),
@@ -282,9 +288,20 @@ SCHEMA = {
         "auto_adopt": (True, _bool, "on: a profile result that fits is adopted and installed right away, at a terminal, signed with your own approval key (a heavy class is adopted so it waits for your OK each time it runs); off: you adopt each one yourself with ct-admin adopt"),
         "repeat_runs": (3, _int(1, 1000), "a command you run this many times within repeat_days counts as repeated work worth offloading"),
         "repeat_days": (14, _int(1, 365), "the number of days repeat_runs is counted over"),
+        "busy_load_ratio": (1.0, _num(0.1, 50), "this computer counts as busy when its 5-minute load average divided by its number of cores is at least this (1 means one waiting task per core); a busy computer makes a command worth offloading"),
+        "busy_min_seconds": (10, _num(0, 3600), "while this computer is busy, a command whose usual run takes at least this many seconds is worth offloading; quicker ones are not worth the trip"),
+        "review_days": (14, _int(1, 365), "the summary of what a worker could take (ct-run offload review, and at the end of ct-setup install) looks at this many days of your command log; a younger log is read whole"),
+        "review_top": (5, _int(1, 50), "how many commands the summary recommends; the rest are counted in the totals and listed by ct-run offload log top"),
+        "review_min_commands": (20, _int(1, 100000), "fewer commands than this in the window and the summary shows no hours (too little to say anything honest)"),
+        "review_ask_again_days": (30, _int(1, 3650), "a command you answered not now in the review (ct-run offload review) is asked about again after this many days; never is asked again only when you undo it with ct-run offload review --forget"),
+        "import_days": (90, _int(1, 3650), "the one-time import of your past commands (ct-run offload import, offered at the end of ct-setup install) reads only the last this many days; older ones are left out"),
+        "import_max_mb": (200, _int(1, 100000), "a session transcript or history file larger than this many MB is not read by the one-time import (it is named so you can decide)"),
+        "review_min_days": (3, _int(1, 365), "a command log younger than this many days is too short for the summary to show hours"),
         "recommend_runs": (3, _int(1, 1000), "a worker needs this many successful runs of a pinned command before ct-run offload recommend compares it with the pinned worker"),
         "recommend_hint": (True, _bool, "on: after ct-run jobs, result or submit, one line says when a command pinned to a worker has run clearly faster on another (see ct-run offload recommend); off: never"),
         "recommend_hint_hours": (24, _int(1, 8760), "the least hours between two of those hint lines; a hint is also shown only once for the same suggestion"),
+        "history_hint": (True, _bool, "on: after ct-run jobs, result or submit, one line says when your own command history holds commands with an offload reason (see ct-run offload review); off: never"),
+        "history_hint_hours": (24, _int(1, 8760), "the least hours between two of those hint lines; the same set of commands is said only once"),
         "recommend_gain": (25, _int(1, 99), "ct-run offload recommend suggests another worker for a pinned command only when its median time is at least this many percent lower"),
     },
     "limits": {
