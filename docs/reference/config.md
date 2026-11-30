@@ -61,6 +61,18 @@ Every setting of `armada.toml`, with its default. The file is read from `~/.conf
 | `max_temp_c` | *(not set)* | int | do not start a job when the hottest core is above this |
 | `max_job_mb` | *(not set)* | int | the largest job file this worker accepts, in MB; unset means automatic: the smallest of a quarter of its free disk, a quarter of its free memory and 1024 MB |
 
+## [cache]
+
+| Setting | Default | Allowed | What it does |
+|---|---|---|---|
+| `max_mb` | *(not set)* | int | the most file content this worker keeps so a repeat run of a folder needs only what changed, in MB (least recently used goes first, never a file a waiting job needs); unset means automatic: the smaller of 2048 and a quarter of its free disk |
+
+## [packages]
+
+| Setting | Default | Allowed | What it does |
+|---|---|---|---|
+| `keep_days` | `30` | int | software built on this worker for a class (its npm and pip packages) is removed when it has not been used for this many days, and rebuilt on the next run (the result says so); one that a job is using is never removed. Under disk pressure the least recently used go first |
+
 ## [isolation]
 
 | Setting | Default | Allowed | What it does |
@@ -121,9 +133,20 @@ Every setting of `armada.toml`, with its default. The file is read from `~/.conf
 | `auto_adopt` | `true` | bool | on: a profile result that fits is adopted and installed right away, at a terminal, signed with your own approval key (a heavy class is adopted so it waits for your OK each time it runs); off: you adopt each one yourself with arm-admin adopt |
 | `repeat_runs` | `3` | int | a command you run this many times within repeat_days counts as repeated work worth offloading |
 | `repeat_days` | `14` | int | the number of days repeat_runs is counted over |
+| `busy_load_ratio` | `1.0` | float | this computer counts as busy when its 5-minute load average divided by its number of cores is at least this (1 means one waiting task per core); a busy computer makes a command worth offloading |
+| `busy_min_seconds` | `10` | float | while this computer is busy, a command whose usual run takes at least this many seconds is worth offloading; quicker ones are not worth the trip |
+| `review_days` | `14` | int | the summary of what a worker could take (arm-run offload review, and at the end of arm-setup install) looks at this many days of your command log; a younger log is read whole |
+| `review_top` | `5` | int | how many commands the summary recommends; the rest are counted in the totals and listed by arm-run offload log top |
+| `review_min_commands` | `20` | int | fewer commands than this in the window and the summary shows no hours (too little to say anything honest) |
+| `review_ask_again_days` | `30` | int | a command you answered not now in the review (arm-run offload review) is asked about again after this many days; never is asked again only when you undo it with arm-run offload review --forget |
+| `import_days` | `90` | int | the one-time import of your past commands (arm-run offload import, offered at the end of arm-setup install) reads only the last this many days; older ones are left out |
+| `import_max_mb` | `200` | int | a session transcript or history file larger than this many MB is not read by the one-time import (it is named so you can decide) |
+| `review_min_days` | `3` | int | a command log younger than this many days is too short for the summary to show hours |
 | `recommend_runs` | `3` | int | a worker needs this many successful runs of a pinned command before arm-run offload recommend compares it with the pinned worker |
 | `recommend_hint` | `true` | bool | on: after arm-run jobs, result or submit, one line says when a command pinned to a worker has run clearly faster on another (see arm-run offload recommend); off: never |
 | `recommend_hint_hours` | `24` | int | the least hours between two of those hint lines; a hint is also shown only once for the same suggestion |
+| `history_hint` | `true` | bool | on: after arm-run jobs, result or submit, one line says when your own command history holds commands with an offload reason (see arm-run offload review); off: never |
+| `history_hint_hours` | `24` | int | the least hours between two of those hint lines; the same set of commands is said only once |
 | `recommend_gain` | `25` | int | arm-run offload recommend suggests another worker for a pinned command only when its median time is at least this many percent lower |
 
 ## [limits]

@@ -22,7 +22,8 @@ JSON at `jobs/<id>.json` on the queue repository's `jobs` branch.
 | `class` | a class in the installed registry |
 | `params` | the class's declared parameters, each checked against its type (`enum`, `int [lo, hi]` or `regex`, fully anchored); unknown or missing ones are refused |
 | `created` | ISO timestamp with a time zone; a job older than 24 hours, or more than 5 minutes in the future, is refused (replay protection) |
-| `files` | optional small text files for classes with `accepts_files`; plain relative names (no dot-names, so a job cannot plant a settings file), bounded count and size |
+| `files` | optional small text files for classes with `accepts_files`; plain relative names (no dot-names so a job cannot plant a settings file), bounded count and size |
+| `manifest`, `snapshot`, `blobs` | instead of `files`, for a worker that publishes `cache`: the folder as `{path: {sha256, size, mode}}`, the SHA-256 of that list, and only the files the worker lacks as `{sha256: text}` (see "Repeat runs") |
 | `argv`, `what`, `expect`, `est_*`, `packages`, `flags` | for a profile run: exactly one command as an argument list, what it does and what is expected, and honest estimates |
 
 Commands are **argument lists built from the class's template**; there is no shell and no string interpolation.
@@ -42,7 +43,7 @@ A worker with nothing to do stops asking GitHub every pass. The timers still fir
 ### Status values
 
 `rejected` (refused, with a note) · `awaiting_approval` · `queued` · `running` · `ok` · `error` · `quarantined` (output withheld by the guard) ·
-`killed` (stopped by a limit or by you) · `cancelled` (never started). A job in `awaiting_approval`, `queued` or `running` has no final result yet.
+`killed` (stopped by a limit or by you) · `cancelled` (never started) · `needs-environment` (the job did not run: the worker could not fetch its packages; send it again). A job in `awaiting_approval`, `queued` or `running` has no final result yet.
 
 ### Admission
 
@@ -71,11 +72,64 @@ failed command stays on the worker (mode 0600, 30 days) and is read with `arm-ad
 ### Packages
 
 A class (or profile run) may list `apt:`, `npm:` or `pip:` packages. They must be pinned to an exact version unless the install turns pinning off, are fetched
-into a throwaway tools folder with install scripts disabled, and never put on the search path of other jobs.
+into an environment with install scripts disabled, and never put on the search path of other jobs.
+
+**Environments (npm and pip).** One environment per package set (a hash of the sorted pinned packages and the worker's OS release), so two classes with the same packages share it.
+It is built unprivileged on the first run, reused after, and stamped on every use. It is **removed when not used for `packages.keep_days` days** (default 30; exactly that many is kept), and
+**rebuilt on the next run**: the result then says "the packages for this class were rebuilt (unused for N days); this run took X s longer". The rebuild has its own limit (15 minutes) and is not charged to the job's
+time limit. An environment a job is using is never removed (each job holds a lock; the cleanup pass skips it and says so in the worker's log). Under disk pressure (free space below the reserve) the least recently
+used environments go first, then the file cache. A profile run builds the same environment, so an adopted class starts warm. apt packages are still installed for real, as root, when the registry is applied; what armada
+installed is written to `<state>/apt-manifest.json` (a package that was already on the machine is never listed). Apt packages left by classes that no longer exist are **reported** in the worker's log and
+`arm-admin workers` (name and size, with the command to remove them); this release never removes them. An older worker keeps its 7-day per-job folders and its root-installed npm and pip packages.
+
+## Repeat runs: only what changed is sent
+
+A worker that keeps files by hash (its `registry.json` says `cache: {version: 1, epoch}`) takes a folder as a **manifest**: every file's relative path, SHA-256, size and mode (`644` or `755`), and the **snapshot id**, the SHA-256 of the sorted list. `arm-run submit` sends the manifest of the whole folder and, in `blobs`, only the files it does not believe the worker holds. The first run sends everything; an unchanged re-run sends the list only; one changed file sends one file; a deleted or renamed file sends nothing (the worker already holds the content). The card says which: `Sent` and `Already on the worker`. Direct and GitHub work the same way: neither needs a question and an answer.
+
+- **Text only.** A file must be valid UTF-8 (read and written byte for byte: a CRLF file stays CRLF). A binary file is reported as `files.not_text` and stops the job unless `--send-incomplete`; the job is JSON text, and `returns: patch` is text-only too.
+- **The worker's cache** is `<state>/filecache/` (0700, its own account), a store of file contents by SHA-256, least recently used first, within `cache.max_mb` (unset: the smaller of 2048 MB and a quarter of the free disk). The worker computes every hash itself; a file sent under another hash refuses the job (`files.cache.hash_mismatch`), and every read is checked again. A job gets **copies** in its own folder and can never change the cache. A file a waiting job needs is never evicted; below the disk reserve everything else goes.
+- **Limits.** One job still carries at most what `limits.files` allows for what it sends (the per-file size, and the delta). A whole folder has its own caps, `limits.files.snapshot_count` (5000) and `snapshot_total_kb` (50000). A folder over them is sent the old way.
+- **A reset worker.** This computer keeps, per worker, a list of hashes it sent (never content). A new `epoch` from the worker empties it, so everything is sent at once. If the guess was wrong anyway, the worker leaves the job as `needs-files` and says how many files it lacks; `arm-run submit` (while it waits), `arm-run result` and `arm-run jobs` send exactly those, and the job runs with no new approval (the approved job file pins every file by hash). If a file changed on this computer since, the job is refused with `files.cache.source_changed` and the command to send it again; `--resend-all` sends every file whatever the guess.
+- **Never a silent wrong result.** A file that is missing or damaged when the job starts is `files.cache.damaged`: the job does not run.
+- **Updating.** A worker older than this release publishes no `cache`, and gets the whole set as before. Update it with `arm-admin apply`.
+
+### Known problems
+
+| Problem | What you see | What to run |
+| ------- | ------------ | ----------- |
+| The worker was reset or cleared old files | status `needs-files`; the missing files are sent | `arm-run result JOB` |
+| A file changed after the job was sent | `files.cache.source_changed` | the same `arm-run submit` with `--resend-all` |
+| A file kept on the worker was damaged | `files.cache.damaged`, job not run | the same `arm-run submit` with `--resend-all` |
+| An older worker | the whole set is sent each time | `arm-admin apply` |
+| Packages removed after a long idle time and the worker is offline | status `needs-environment`, `env.rebuild.failed` with the tool's own error; the job did not run | send the job again once the worker reaches the package servers |
+| A rebuild ran out of its own time (15 min) | `env.rebuild.timeout`; the job did not start | send it again |
+| Not enough free disk to rebuild | `env.rebuild.no_space` with the sizes | free disk on the worker, or lower `packages.keep_days` |
+| Binary files in the folder | `files.not_text` | leave them out with `--exclude` |
+| A worker cannot be asked in the review (unreachable, silent, locked, older release) | the card "Workers that cannot be asked now" names it with the reason | fix it (`arm-admin apply --worker NAME` for an old release), then `arm-run offload review` again |
+| The review's test run does not fit, runs out of time, is not approved, or no result arrives in time | the closing card names the worker with the tool's own reason or the command to read it later | `arm-run result JOB --wait`, or `arm-run offload profile` again with a longer `--timeout-s` |
+| The remembered review answers file is damaged | the note `review.answers.unreadable`; the answers start again | none |
 
 ## Files a class was profiled with
 
-When a profiling run is sent with `--dir`, `--include` or `--file`, the packaging (folder, patterns, files, relative to where the command was typed) is kept on this computer. `arm-admin adopt` writes it into the proposed class as a `submit:` section. The worker never acts on it; it only publishes it. `arm-run submit CLASS` then packages the same files when no `--dir`, `--file` or `--include` is given. Anything typed wins, `--no-pack` sends none, and a recipe with an absolute folder or `..` is refused (`pack.recipe.unsafe`). A folder outside the one you were in is not saved, and the profile output says so.
+When a profiling run is sent with `--dir`, `--include`, `--exclude` or `--file`, the packaging (folder, patterns, files, relative to where the command was typed) is kept on this computer. `arm-admin adopt` writes it into the proposed class as a `submit:` section (`dir`, `include`, `exclude`, `files`). The worker never acts on it; it only publishes it. `arm-run submit CLASS` then packages the same files when no `--dir`, `--file`, `--include` or `--exclude` is given. Anything typed wins, `--no-pack` sends none, and a recipe with an absolute folder or `..` (also in an `exclude` pattern) is refused (`pack.recipe.unsafe`). A folder outside the one you were in is not saved, and the profile output says so. The command and its working directory are the class's own `run:` and the root of the sent folder (the worker runs the command at the root of what was sent, so `dir` is the working directory); the environment is the class's `packages:`.
+
+A worker older than this release does not know `exclude` and refuses a registry that carries it (`submit may only set dir, include, files`): update the worker first, then adopt.
+
+### Which files go (any folder, git or not)
+
+- **A git folder:** tracked files plus untracked files that are not ignored, never `.git`.
+- **Not a git folder:** the default rules (hidden files and folders, build output and dependency folders; the language templates when a marker file such as `package.json` is present) **plus the folder's own `.gitignore`**, nested ones too, matched by git's own matcher. A `.gitignore` only ever *adds* to the defaults: a `.gitignore` that forgets `node_modules` does not send it.
+- **`--include`** narrows to what the command needs; **`--exclude`** removes more and wins over `--include`. Every file left out is listed, with the rule that decided; a hidden or skipped file is sent only when `--include` names it.
+- **Secrets are unchanged:** names and text that look like secrets are held back, whatever the rules say.
+- **Nothing left to send** (a `.gitignore` of `*`, an `--include` that matches nothing) is refused with the deciding rule (`files.dir.empty`) before anything is sent.
+
+### What this folder seems to need (environment markers)
+
+`arm-run offload profile --dir D` reads the top of the folder (read-only, on your computer, links and files over 1 MB not followed) and **proposes**: `requirements*.txt`, `pyproject.toml`, `setup.cfg` (`apt:python3`, `apt:python3-pip` and the `pip:` pins), `package.json` with `package-lock.json` (`apt:nodejs`, `apt:npm` and the `npm:` pins taken from the lock file), `Makefile` (`apt:make`, and what its first target calls, shown for you to check). `Cargo.toml` and `go.mod` are reported as not installable on a worker yet; nothing is invented for them. A dependency without an exact pin is listed as "needs a pin", never guessed. **Nothing is installed by a proposal:** you add the pinned packages to the run with `--use-detected-packages` (the card prints the exact command), the profiling run still needs your approval, and adopting the class asks once as before. More than 8 packages is reported, never cut short (`packages.markers.too_many`).
+
+### Full output
+
+A failed command's result says how much was cut and the one command that reads the rest: `only the error lines were sent; the full output is on WORKER: read it there with arm-admin output JOB`. Keeping the output of a job that succeeded is not built yet (backlog).
 
 ## Adopting a profile result automatically
 

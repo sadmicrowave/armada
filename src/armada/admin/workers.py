@@ -138,6 +138,15 @@ def profile_time_text(pt):
     return f"estimate x {pt['factor']:g} x {pt.get('margin', 3):g}; {ceiling}; from {pt.get('basis', 'none yet')}"
 
 
+def environments_text(e):
+    """The worker's package environments in one line ('' when it does not say: an older release)."""
+    if not isinstance(e, dict) or "keep_days" not in e:
+        return ""
+    kept = f"{plural(e.get('count', 0), 'environment')} kept ({e.get('mb', 0)} MB)" if e.get("count") else "none kept"
+    left = f"; {plural(e['apt_left'], 'apt package')} left by retired classes" if e.get("apt_left") else ""
+    return f"{kept}; unused ones removed after {plural(e['keep_days'], 'day')} (packages.keep_days){left}"
+
+
 def row_for(name, doc, now=None, silent_s=SILENT_S):
     """The cells of one worker's row (plain text; the caller adds colour)."""
     if doc is None:
@@ -152,7 +161,7 @@ def row_for(name, doc, now=None, silent_s=SILENT_S):
             "cpu": f"{plural(hw.get('cores', '?'), 'core')}",
             "memory": f"{mem_free / 1024:.1f} of {mem_total / 1024:.1f} GB free" if mem_total and mem_free is not None else "?",
             "state": "LOCKED" if doc.get("locked") else (("jail ON, relaxed" if (doc.get("isolation") or {}).get("mode") == "relaxed" else "jail ON") if (doc.get("isolation") or {}).get("ready") else "jail OFF"),
-            "ceiling": (f"{obs['job_ceiling_mb']} MB" if obs.get("job_ceiling_mb") else ""), "purpose": config.PURPOSE_WORDS.get((doc.get("isolation") or {}).get("purpose"), ""), "held": obs.get("held") or "", "profile_time": profile_time_text(doc.get("profile_time")), "platform": doc.get("platform") or "",
+            "ceiling": (f"{obs['job_ceiling_mb']} MB" if obs.get("job_ceiling_mb") else ""), "purpose": config.PURPOSE_WORDS.get((doc.get("isolation") or {}).get("purpose"), ""), "held": obs.get("held") or "", "profile_time": profile_time_text(doc.get("profile_time")), "environments": environments_text(obs.get("environments")), "platform": doc.get("platform") or "",
             "release": (doc.get("release") or "?")[:9], "load": (f"{load:.2f}" if load is not None else "?") + (f" / {temp:.0f} C" if temp is not None else ""),
             "age": human_age(age) + (" SILENT" if age is not None and age > silent_s else " STALE" if age is None or age > STALE_S else ""),
             "load_value": load, "cores_value": hw.get("cores"), "locked": bool(doc.get("locked")), "stale": age is None or age > STALE_S, "silent": age is not None and age > silent_s,
@@ -175,6 +184,8 @@ def fact_rows(r, upper=False):
         rows.insert([k for _, k in ROWS].index("state") + 1 + bool(r.get("ceiling")), ("PURPOSE" if upper else "Purpose", r["purpose"]))
     if r.get("profile_time"):                                                          # how long a profile run may take here, and why that long
         rows.insert([k for _, k in ROWS].index("state") + 1 + bool(r.get("ceiling")) + bool(r.get("purpose")), ("PROFILE LIMIT" if upper else "Profile limit", r["profile_time"]))
+    if r.get("environments"):                                                          # the packages kept for classes, and when unused ones go
+        rows.insert([k for _, k in ROWS].index("state") + 1 + bool(r.get("ceiling")) + bool(r.get("purpose")) + bool(r.get("profile_time")), ("ENVIRONMENTS" if upper else "Environments", r["environments"]))
     if r.get("platform") not in (None, "", "linux"):                                       # only when it is not the usual Linux worker
         rows.insert([k for _, k in ROWS].index("state") + 1, ("PLATFORM" if upper else "Platform", r["platform"]))
     if r.get("held"):                                                                   # a shared computer that is not available right now, as it last said
