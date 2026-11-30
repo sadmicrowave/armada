@@ -12,6 +12,7 @@
   offload history                every fit check you or an assistant made
   offload profile ... -- <cmd>   test-run one exact command on the worker (you approve it)
   offload propose <profile-job>  turn a profile result into a registry proposal, or an exclusion
+  offload review                 what your own history says a worker could take, ranked
   offload measure                suggest the repeat settings from your own command log
   offload recommend              a better worker for a pinned command, from your own finished jobs
   offload exclusions             commands that were tested and do not fit
@@ -31,13 +32,17 @@ from pathlib import Path
 from .. import alias, cards, clihelp, config, transport
 from .. import ui as _ui
 from ..ui import BOLD, CYAN, DIM, GREEN, RED, YELLOW, paint
-from . import candidacy, cap, refuse
+from . import candidacy, cap, delta, histimport, hostload, markers, refuse
 from .. import patch as patch_mod
+from ..jobs import file_name_problem
 from . import offload as off
 from . import submit as sub
 from . import audit, health, here, place, queue, retry, view
 from .repo import PENDING, ClientError, ClientRepos
 from ..words import plural
+
+
+OWN_TOOLS = ("ct-run", "ct-admin", "ct-setup", "ct-help", "ct-worker")       # this install's own commands: they are the offloading, never offloaded
 
 
 def emit(*a, **k):
@@ -48,7 +53,7 @@ def emit(*a, **k):
 
 class Context:
     def __init__(self, repos, *, product="the worker", admin="ct-admin", hints=None, label_of=None, ask=input, sleep=time.sleep, clock=time.time, run_admin=None,
-                 is_tty=None, own_tools=(), home=None, max_in_flight=0, max_per_worker=0, max_per_class=0, fleet=None, auto_adopt=False, kind="github", repeat_runs=3, repeat_days=14, recommend_runs=3, recommend_gain=25, recommend_hint=True, recommend_hint_hours=24, silent_hours=24, audit_keep_days=90):
+                 is_tty=None, own_tools=(), home=None, max_in_flight=0, max_per_worker=0, max_per_class=0, fleet=None, auto_adopt=False, kind="github", repeat_runs=3, repeat_days=14, busy_load_ratio=1.0, busy_min_seconds=10.0, host_load=None, review_days=14, review_top=5, review_min_commands=20, review_min_days=3, review_ask_again_days=30, user_home=None, import_days=90, import_max_mb=200, recommend_runs=3, recommend_gain=25, recommend_hint=True, recommend_hint_hours=24, silent_hours=24, audit_keep_days=90, history_hint=True, history_hint_hours=24):
         self.kind = kind                                   # the transport: jobs leave the person's network unless it is "direct"
         self.repos, self.product, self.admin, self.own_tools = repos, product, admin, tuple(own_tools)
         self.home = Path(home) if home else Path("~/.ct").expanduser()
@@ -57,10 +62,16 @@ class Context:
         self.adopted, self.auto_adopt = off.AdoptBook(self.home), bool(auto_adopt)
         self.commands = off.CommandBook(self.home)
         self.repeat_runs, self.repeat_days = int(repeat_runs), int(repeat_days)
+        self.busy_load_ratio, self.busy_min_seconds = float(busy_load_ratio), float(busy_min_seconds)
+        self.user_home, self.import_days, self.import_max_mb = user_home, int(import_days), int(import_max_mb)       # user_home: where the assistant's settings and the shell history are (the real home unless a test says otherwise)
+        self.review_days, self.review_top, self.review_min_commands, self.review_min_days = int(review_days), int(review_top), int(review_min_commands), int(review_min_days)
+        self.review_ask_again_days = int(review_ask_again_days)
+        self.host_load = host_load or hostload.read       # a live reading of this computer, or None when it cannot be read
         self.recommend_runs, self.recommend_gain = int(recommend_runs), int(recommend_gain)
         self.silent_hours = int(silent_hours)
         self.audit_keep_days = int(audit_keep_days)
         self.recommend_hint, self.recommend_hint_hours = bool(recommend_hint), int(recommend_hint_hours)
+        self.history_hint, self.history_hint_hours = bool(history_hint), int(history_hint_hours)
         self.hints = hints or [("on your computer", f"{admin} approve {{}}")]
         self.label_of = label_of or (lambda jid, cls: self.names.get(jid) or ("-" if cls in ("", "profile-run") else cls))
         self.ask, self.sleep, self.clock, self.run_admin = ask, sleep, clock, run_admin
@@ -74,8 +85,9 @@ class Context:
         repos = ClientRepos.from_config(cfg)
         name = cfg.identity.name
         return cls(repos, product=name, admin="ct-admin", hints=[("on your computer", "ct-admin approve {}"), ("on the worker", "ct-worker approve {}")],
-                   own_tools=("ct-run", "ct-admin", "ct-setup", "ct-help", "ct-worker"), home=Path(cfg.paths.client_home).expanduser(),
-                   max_in_flight=cfg.limits.max_in_flight, max_per_worker=cfg.limits.max_per_worker, max_per_class=cfg.limits.max_per_class, fleet=lambda: fleet_of(cfg, repos), auto_adopt=cfg.offload.auto_adopt, repeat_runs=cfg.offload.repeat_runs, repeat_days=cfg.offload.repeat_days, recommend_runs=cfg.offload.recommend_runs, recommend_gain=cfg.offload.recommend_gain, recommend_hint=cfg.offload.recommend_hint, recommend_hint_hours=cfg.offload.recommend_hint_hours, silent_hours=cfg.health.silent_hours, audit_keep_days=cfg.audit.keep_days, run_admin=run_admin_command, kind=transport.for_config(cfg).kind)
+                   own_tools=OWN_TOOLS, home=Path(cfg.paths.client_home).expanduser(),
+                   max_in_flight=cfg.limits.max_in_flight, max_per_worker=cfg.limits.max_per_worker, max_per_class=cfg.limits.max_per_class, fleet=lambda: fleet_of(cfg, repos), auto_adopt=cfg.offload.auto_adopt, repeat_runs=cfg.offload.repeat_runs, repeat_days=cfg.offload.repeat_days, busy_load_ratio=cfg.offload.busy_load_ratio, busy_min_seconds=cfg.offload.busy_min_seconds, review_days=cfg.offload.review_days, review_top=cfg.offload.review_top,
+                   review_min_commands=cfg.offload.review_min_commands, review_min_days=cfg.offload.review_min_days, review_ask_again_days=cfg.offload.review_ask_again_days, import_days=cfg.offload.import_days, import_max_mb=cfg.offload.import_max_mb, recommend_runs=cfg.offload.recommend_runs, recommend_gain=cfg.offload.recommend_gain, recommend_hint=cfg.offload.recommend_hint, recommend_hint_hours=cfg.offload.recommend_hint_hours, silent_hours=cfg.health.silent_hours, audit_keep_days=cfg.audit.keep_days, history_hint=cfg.offload.history_hint, history_hint_hours=cfg.offload.history_hint_hours, run_admin=run_admin_command, kind=transport.for_config(cfg).kind)
 
 
 def run_admin_command(args):
@@ -272,13 +284,21 @@ def show_left_out(left):
         emit("Files that could not be sent", *rows, *([f"And {plural(len(left.unsent) - 10, 'more file')}."] if len(left.unsent) > 10 else []), tag="WARNING", color=YELLOW)
 
 
-def show_summary(ctx, files, left, pack=None):
+def show_summary(ctx, files, left, pack=None, dplan=None):
     """The pre-job summary: what is about to leave this computer, how much of it, and where it goes. A set over 1 GB on Direct is sent compressed: the card says so, with the sizes before and after."""
     if not files:
         return
     count, size = sub.totals(files)
     where = "your own network (Direct)" if ctx.kind == "direct" else "a private GitHub repository"
     rows = [("Files", plural(count, "file")), ("Size", sub.size_text(size)), ("Goes to", where)]
+    if dplan:
+        if dplan.sent_files == 0:
+            rows.append(("Sent", f"nothing changed since the last run: only the file list ({plural(dplan.reused_files, 'file')}, {sub.size_text(dplan.reused_bytes)}, already on the worker)"))
+        elif dplan.reused_files == 0:
+            rows.append(("Sent", f"all {plural(dplan.sent_files, 'file')} ({sub.size_text(dplan.sent_bytes)}): the worker holds none of them yet"))
+        else:
+            rows += [("Sent", f"{plural(dplan.sent_files, 'file')} ({sub.size_text(dplan.sent_bytes)}) that changed or are new"),
+                     ("Already on the worker", f"{plural(dplan.reused_files, 'file')} ({sub.size_text(dplan.reused_bytes)}), not sent again")]
     if pack and pack.state == "compressed":
         rows.append(("Compressed", f"{sub.size_text(pack.before)} to {sub.size_text(pack.after)} (the worker unpacks it)"))
     elif pack and pack.state == "declined":
@@ -309,43 +329,62 @@ def rerun_for(ctx, res):
     return off.rerun_with_limit(raw, pr["next_limit_s"]) if raw else None
 
 
+def add_named_file(files, path, windows):
+    """A file named on the command line (--file): sent under its own name, which gets the same check as every collected file (jobs.file_name_problem), so a name the worker would refuse is refused here, before sending."""
+    problem = file_name_problem(path.name, windows=windows)
+    if problem:
+        raise refuse.error(problem[0], name=path.name, reason=problem[1])
+    files[path.name] = path.read_text()
+
+
 def cmd_submit(ctx, a):
     r = ctx.repos
     r.need_setup()
     params, files = sub.parse_params(a.p), {}
+    windows = sub.worker_is_windows(r.worker_state())
     for f in a.file or []:
-        p = Path(f).expanduser()
-        files[p.name] = p.read_text()
+        add_named_file(files, Path(f).expanduser(), windows)
     info = r.registry_info()
     limits = sub.file_limits(info)
     left = sub.LeftOut()
     recipe = None if a.no_pack else (((info or {}).get("classes") or {}).get(a.cls) or {}).get("submit")
-    a_dir, a_files, a_include, used = off.use_recipe(recipe, a.dir, a.file, a.include, Path.cwd())
+    a_dir, a_files, a_include, a_exclude, used = off.use_recipe(recipe, a.dir, a.file, a.include, Path.cwd(), exclude=a.exclude)
     if used:
         emit("Using how this class was profiled", *[(k.capitalize(), ", ".join(v) if isinstance(v, list) else v) for k, v in recipe.items()],
              "Give --dir or --file to choose other files, or --no-pack to send none.", tag="NOTE", color=CYAN)
-        for f in a_files or []:
-            p = Path(f)
-            files[p.name] = p.read_text()
+        recipe_files = off.read_recipe_files(a_files)
+        for name in recipe_files:
+            problem = file_name_problem(name, windows=windows)
+            if problem:
+                raise refuse.error(problem[0], name=name, reason=problem[1])
+        files.update(recipe_files)
     if a_dir:
-        files.update(sub.collect_dir(a_dir, limits, a_include, left=left, hold_secret_text=ctx.kind != "direct"))
+        files.update(sub.collect_dir(a_dir, limits, a_include, left=left, hold_secret_text=ctx.kind != "direct", exclude=a_exclude, windows=windows))
     show_left_out(left)
-    pack = sub.plan_pack(ctx.kind, files, info, getattr(a, "no_compress", False), off.own_command_with(a.raw, "--no-compress"), alias.show(ctx.product)) if files else sub.Pack()
+    if a_dir:
+        sub.check_not_empty(files, left, a_dir)
+    dplan, roots = None, [Path(a_dir).expanduser().resolve(), Path.cwd()] if a_dir else [Path.cwd()]
+    if files and delta.supported(info) and delta.fits(files, info):             # a worker that keeps files by hash: send the list of the folder and only the files it lacks (a set over its snapshot caps goes the old way)
+        dplan = delta.plan(files, info, r, getattr(a, "resend_all", False), delta.modes_of(roots, files))
+    pack = sub.plan_pack(ctx.kind, files, info, getattr(a, "no_compress", False), off.own_command_with(a.raw, "--no-compress"), alias.show(ctx.product)) if files and not dplan else sub.Pack()
     if pack.state == "compressed":                                      # after the secret scan above, on exactly what is sent
         with view.Busy("compressing: the files"):
             pack.z = sub.compress_files(files)
         pack.after = len(pack.z["data"])
         if pack.after > limits["max_total_kb"] * 1000:
             raise refuse.error("files.set.too_big", count=plural(len(files), "file"), kb=pack.after // 1000, limit=limits["max_total_kb"])
-    show_summary(ctx, files, left, pack)
+    show_summary(ctx, files, left, pack, dplan)
     sub.check_complete(left, getattr(a, "send_incomplete", False))
     batches = [files]
-    if files and pack.state != "compressed":
+    if files and pack.state != "compressed" and not dplan:
         batches = sub.plan_batches(files, bool(((info or {}).get("classes") or {}).get(a.cls, {}).get("batchable")), limits)
     job = sub.build_job(a.cls, params)
     if pack.state == "compressed":
         batches = [None]
         job["files_z"] = pack.z
+    if dplan:
+        batches = [None]
+        job.update(dplan.job_fields())
     held = getattr(ctx, "held", None)
     if held is not None:
         return hold_jobs(ctx, a, batches, job, held, why=getattr(ctx, "share_why", None))
@@ -365,6 +404,8 @@ def cmd_submit(ctx, a):
         with view.Busy(f"sending: the job to {alias.show(ctx.product)}"):
             sub.push_job(r, jid, {**job, **({"files": chunk} if chunk else {})})
         ctx.commands.remember(jid, list(a.raw))
+        if dplan:
+            delta.remember_sent(r, dplan, jid, roots)
         emit("Queued", ("Job", jid), ("Worker", alias.show(ctx.product)), f"{alias.show(ctx.product)} notices it as soon as it next looks: {view.pace_text()}.", tag="QUEUED", color=CYAN)
     if getattr(ctx, "home_main", None):                                   # sent to a worker other than the main one: remember where, so the result and the approval find it
         place.record(ctx.home_main, ids, ctx.product, a.cls)
@@ -581,6 +622,8 @@ def wait(ctx, jid, timeout, as_json, told=False, approved=False):
                 emit("Stopped waiting: the worker is locked", f"{jid} will not run until you unlock it.", "It stays queued and runs after you unlock.", tag="LOCKED",
                      color=RED, run=f"{ctx.admin} unlock", stream=sys.stderr)
                 return 3
+            if res and res["status"] == "needs-files" and send_missing(ctx, jid, res):
+                prog.clear()
             if res and res["status"] == "awaiting_approval" and not told:
                 emit("Waiting for your approval", *waiting_rows(ctx, jid, res), tag="WAITING", color=YELLOW, run_label="Approve it by running this", run=f"{ctx.admin} approve {jid}", stream=sys.stderr)
                 told = True
@@ -606,6 +649,15 @@ def wait(ctx, jid, timeout, as_json, told=False, approved=False):
         return 1
     finally:
         prog.clear()
+
+
+def send_missing(ctx, jid, res):
+    """A worker that holds a job for lack of some files (it was reset, or cleared old ones): send exactly those, once per list, and say so. True when something was sent."""
+    n = delta.top_up(ctx, jid, res)
+    if n:
+        emit("Sending the files the worker needs", ("Job", jid), ("Files", plural(n, "file")), "The worker was reset or cleared old files. These are the files the job already lists by hash, so sending them is not a change to the job: nothing to approve again.", tag="SENDING", color=CYAN, stream=sys.stderr,
+             run_label="To wait for it", run=f"ct-run result {jid} --wait")
+    return bool(n)
 
 
 def suggestion_for(ctx, res):
@@ -637,6 +689,10 @@ def cmd_result(ctx, a):
         return 0
     if res["status"] == "awaiting_approval":
         return awaiting_approval_screen(ctx, a.id)
+    if res["status"] == "needs-files":
+        if not send_missing(ctx, a.id, res):
+            emit("Waiting for the worker to take the files", ("Job", a.id), ("Files", plural(len(res.get("needs") or []), "file")), "They were already sent. The worker takes them the next time it looks; the job then runs.", tag="WAITING", color=YELLOW)
+        return 0
     rc = view.print_result(res, a.json, admin=ctx.admin, suggest_name=suggestion_for(ctx, res), rerun=rerun_for(ctx, res), attempt=attempt_for(ctx, res))
     auto_adopt(ctx, res)
     return rc
@@ -672,26 +728,78 @@ def note_runs(ctx, results):
         pass
 
 
-def show_hint(ctx):
-    """After a ct-run command: one line when a pinned command has run clearly faster on another worker (setting offload.recommend_hint, on by default). Reads only local
-    files, says each suggestion once and at most once a day, and never fails or changes the command's exit status."""
+def show_hint(ctx, cfg=None):
+    """After a ct-run command: at most one hint line, never two. First the faster-worker hint (offload.recommend_hint), then, only when that said nothing, the history hint
+    (offload.history_hint). Both read only local files, are rate limited, and never fail or change the command's exit status."""
+    if not _recommend_hint(ctx):
+        _history_hint(ctx, cfg)
+
+
+def _recommend_hint(ctx):
+    """One line when a pinned command has run clearly faster on another worker (setting offload.recommend_hint, on by default). True when it said something."""
     try:
         if not ctx.recommend_hint:
-            return
+            return False
         from . import recommend
         pins = {}
         for p in (here.global_pins(), here.pins_for()):
             pins.update(p.commands if p else {})
         rows = recommend.RunLog(ctx.home).read() if pins else []
         if not rows:
-            return
+            return False
         st = recommend.HintState(ctx.home)
         v, new = recommend.hint(recommend.recommend(rows, pins, ctx.recommend_runs, ctx.recommend_gain), st.read(), ctx.clock(), ctx.recommend_hint_hours)
         if v:
             emit("A faster worker for a pinned command", ("Command", v["class"]), ("Faster on", alias.show(v["worker"])), f"It took {v['gain_pct']}% less time than on the pinned worker. Turn these hints off: offload.recommend_hint = false.",
                  tag="HINT", color=CYAN, run_label="See the numbers", run="ct-run offload recommend")
         st.write(new)
+        return bool(v)
     except Exception:                                          # a hint is a courtesy: whatever is wrong with it, the command's answer stands
+        return False
+
+
+def local_views(ctx, cfg=None):
+    """[(registry info, exclusions)] for the main worker and every one in workers.toml, read from the local copies only (no network): what the history hint needs to leave out a command
+    that every worker already answers for. A worker that cannot be read gives (None, []), which keeps its commands in the hint."""
+    from . import place
+    from .repo import ClientRepos
+    try:
+        ents = place.entries(cfg) if cfg is not None and hasattr(cfg, "identity") else [(ctx.product, None, None)]
+    except Exception:
+        ents = [(ctx.product, None, None)]
+    out = []
+    for n, e in enumerate(ents):
+        try:
+            repos = ctx.repos if n == 0 else ClientRepos.from_config(e[1])
+            out.append((repos.registry_info(), off.read_exclusions(repos).get("excluded", [])))
+        except Exception:
+            out.append((None, []))
+    return out
+
+
+def _history_hint(ctx, cfg=None):
+    """One line when the command log holds commands with an offload reason (setting offload.history_hint, on by default). Quiet for a command answered no in the review."""
+    try:
+        if not ctx.history_hint:
+            return
+        from . import histhint, review_flow as rf
+        now = ctx.clock()
+        st = histhint.State(ctx.home)
+        state = st.read()
+        if now - state.get("at", 0) < ctx.history_hint_hours * 3600:          # the cheap check first: the log is read only when a line could be said
+            return
+        if now - state.get("checked", 0) < histhint.CHECK_SECONDS:             # a log with nothing to say is not read again on every command
+            return
+        review = review_of(command_log(ctx), ctx, ctx.host_load(), now)
+        facts, new = histhint.pick(review, rf.Answers(ctx.home, clock=ctx.clock), state, now, ctx.history_hint_hours, ctx.own_tools, ctx.review_ask_again_days, local_views(ctx, cfg))
+        if facts:
+            line = [("Commands", plural(facts["kinds"], "kind") + " with an offload reason")]
+            if facts["seconds"] > 0:
+                line.append(("Recorded time", rf._span(facts["seconds"]) + (f", {plural(facts['untimed'], 'run')} not timed" if facts["untimed"] else "")))
+            emit("Your command history has commands a worker could take", *line, "Turn these hints off: offload.history_hint = false.",
+                 tag="HINT", color=CYAN, run_label="See them", run="ct-run offload review")
+        st.write({**new, "checked": now})
+    except Exception:
         pass
 
 
@@ -972,17 +1080,25 @@ def cmd_profile(ctx, a):
         if rc in (0, 3, 5):                                  # registered, excluded, or "excluded before the upgrade: ask the user, then --retry"
             return 0 if rc == 0 else 1
     files = {}
+    windows = sub.worker_is_windows(r.worker_state())
     for f in a.file or []:
-        p = Path(f).expanduser()
-        files[p.name] = p.read_text()
+        add_named_file(files, Path(f).expanduser(), windows)
     worker_cap = int((((r.registry_info() or {}).get("classes") or {}).get("profile-run") or {}).get("timeout_s") or 0)       # the worker's own cap, published: no need to send what it will refuse
     if timeout_s and worker_cap and not 10 <= timeout_s <= worker_cap:
         raise refuse.error("profile.timeout.range", ("Asked for", f"{timeout_s} s"), ("Worker's cap", f"{worker_cap} s"), cap=worker_cap)
     limits = sub.file_limits(r.registry_info())
     left = sub.LeftOut()
     if a.dir:
-        files.update(sub.collect_dir(a.dir, limits, a.include, left=left, hold_secret_text=ctx.kind != "direct"))
+        files.update(sub.collect_dir(a.dir, limits, a.include, left=left, hold_secret_text=ctx.kind != "direct", exclude=a.exclude, windows=windows))
     show_left_out(left)
+    if a.dir:
+        sub.check_not_empty(files, left, a.dir)
+    detected = markers.detect(a.dir) if a.dir else None
+    if detected and (detected.found or detected.problems) and not (a.package and not a.use_detected_packages):
+        again = {} if a.use_detected_packages or not detected.packages else {"run": off.own_command_with(a.raw, "--use-detected-packages"), "run_label": "Use these packages"}
+        emit("What this folder seems to need", *markers.proposal_lines(detected), tag="PROPOSAL", color=CYAN, **again)
+    elif a.use_detected_packages:
+        raise refuse.error("profile.markers.none", steps=["Give the folder with `--dir`, or name the packages with `--package`."])
     show_summary(ctx, files, left)
     sub.check_complete(left, getattr(a, "send_incomplete", False))
     if files and (len(files) > limits["max_count"] or sum(len(v) for v in files.values()) > limits["max_total_kb"] * 1000):
@@ -991,14 +1107,14 @@ def cmd_profile(ctx, a):
         bad = off.class_name_problem(name, off.taken_names(r))
         if bad:
             raise refuse.error("class.name.unusable", ("Name", name), example=off.own_command_with(a.raw, "").replace(f"--name {name}", "--name <another-name>"), reason=bad)
-    job = off.build_profile_job(argv, what, expect, est, flags={**spec["flags"], **off.parse_flags(a.flag)}, packages=spec["packages"] + (a.package or []), why=why,
+    job = off.build_profile_job(argv, what, expect, est, flags={**spec["flags"], **off.parse_flags(a.flag)}, packages=spec["packages"] + (a.package or []) + (detected.usable() if a.use_detected_packages and detected else []), why=why,
                                 side_effects=side, watch_for=watch, timeout_s=timeout_s, files=files, retry_example=lambda extra: off.own_command_with(a.raw, extra))
     jid = a.id or sub.new_job_id("profile", r.result_ids())
     cap.check(ctx.fleet(), ctx.max_in_flight, 1)
     sub.push_job(r, jid, job)
     if name:
         ctx.names.remember(jid, name)
-    recipe, recipe_note = off.make_recipe(a.dir, a.include, a.file, Path.cwd()) if files else (None, None)
+    recipe, recipe_note = off.make_recipe(a.dir, a.include, a.file, Path.cwd(), exclude=a.exclude) if files else (None, None)
     ctx.commands.remember(jid, list(a.raw))
     if recipe:
         ctx.packs.remember(jid, recipe)
@@ -1059,7 +1175,7 @@ def cmd_measure(ctx, a, cfg=None):
     log = command_log(ctx, cfg)
     m = log.measure(a.min_seconds, repeat_runs=ctx.repeat_runs, repeat_days=ctx.repeat_days)
     if not m["records"]:
-        emit("Nothing recorded yet", ("Where", "ct-run offload log show"), tag="NOTE", color=YELLOW, steps=["Install your coding assistant's hooks: ct-run offload log hook pre|post"])
+        emit("Nothing recorded yet", ("Where", "ct-run offload log show"), tag="NOTE", color=YELLOW, steps=["Read in your past shell commands: ct-run offload import"])
         return 0
     _ui.table("Candidates at each setting", ["runs needed", *(f"in {plural(d, 'day')}" for d in log.GRID_DAYS)],
               [[str(k), *(str(m["grid"][k][d]) for d in log.GRID_DAYS)] for k in sorted(m["grid"])], tag="MEASURE", stream=sys.stdout,
@@ -1067,7 +1183,7 @@ def cmd_measure(ctx, a, cfg=None):
                      f"Now: {plural(ctx.repeat_runs, 'run')} in {plural(ctx.repeat_days, 'day')} gives {plural(m['current'], 'candidate')}."))
     if m["suggested_days"] is None:
         emit("No suggestion yet", f"No command has been run {plural(ctx.repeat_runs, 'time')} yet; the most is {m['most_runs']}.", tag="NOTE", color=YELLOW,
-             steps=["Keep working with the hooks installed, then measure again once a command you repeat has reached that many runs."])
+             steps=["Keep working, then measure again once a command you repeat has reached that many runs."])
         return 0
     d = m["suggested_days"]
     emit("Suggested", f"{plural(m['shapes_enough'], 'command shape')} of yours reached {plural(ctx.repeat_runs, 'run')}: the typical one took {plural(d, 'day')} to do it, so count {plural(ctx.repeat_runs, 'run')} within {plural(d, 'day')}.",
@@ -1075,8 +1191,178 @@ def cmd_measure(ctx, a, cfg=None):
     return 0
 
 
+# ---- offload review: what the command log says a worker could take ----
+def span(seconds):
+    """A duration as a person says it: seconds under a minute, minutes under 90, else hours with one decimal."""
+    seconds = float(seconds)
+    return f"{seconds:.0f} s" if seconds < 60 else f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
+
+
+def review_of(log, o, host, now):
+    """The summary data for a command log, with the settings in `o` (a Context, or the config's [offload] section: same names). Raises OSError when the log cannot be read."""
+    return log.review(now=now, days=o.review_days, top=o.review_top, min_commands=o.review_min_commands, min_days=o.review_min_days, repeat_runs=o.repeat_runs, repeat_days=o.repeat_days,
+                      load_ratio=host["ratio"] if host else None, busy_ratio=o.busy_load_ratio, busy_min_seconds=o.busy_min_seconds)
+
+
+def unreadable_log(log, err):
+    """Why the log cannot be read, in the system's own words (kept clear of the cards' command-chip rule)."""
+    from ..packages import card_safe
+    return refuse.error("review.log.unreadable", ("Log file", str(log.path)), example="ct-run offload log show\nct-run offload log clear", reason=card_safe(str(err)))
+
+
+def show_review(r, log, product, err, out, interactive=False):
+    """Print the summary card and the ranked table. Cards go to `err`, the table to `out` (both the same stream after an install)."""
+    name = alias.show(product)
+    if r["state"] == "empty":
+        _ui.say("Nothing recorded yet", ("Log file", log.path), "Nothing is in your command history, so there is nothing to add up. Your past shell commands can be read in once to fill it, and commands recorded by a hook (offload log hook) add to it.",
+                tag="NOTE", color=YELLOW, stream=err, run_label="Read in your past shell commands", run="ct-run offload import")
+        return
+    if r["state"] == "short":
+        _ui.say("Not enough history yet", f"Only {plural(r['commands_recorded'], 'command')} over {plural(r['window_days'], 'day')} so far, too little to say what {name} could take.",
+                tag="NOTE", color=YELLOW, stream=err, steps=["Read in your past shell commands with ct-run offload import, or keep working, then run ct-run offload review again."])
+        return
+    if r["state"] == "none":
+        _ui.say("Nothing a worker could take yet", f"{plural(r['commands_recorded'], 'command')} recorded in the last {plural(r['window_days'], 'day')}; none that a worker could take.",
+                *[f"{why} ({n})" for why, n in r["reasons"]], tag="REVIEW", color=CYAN, stream=err)
+        return
+    note = ([f"{r['untimed']} of those runs had no timing recorded and {'is' if r['untimed'] == 1 else 'are'} not in the time."] if r["untimed"] else [])
+    if r.get("imported_commands"):
+        note.append(f"{r['imported_commands']} of those runs ({span(r['imported_seconds'])} of the time) come from your past history, read in once at setup, not measured live. "
+                    "A run with no time adds none.")
+    _ui.say("Commands a worker could take",
+            f"In the last {plural(r['window_days'], 'day')} you ran {plural(r['kinds'], 'different command')} that a worker could take: {plural(r['commands'], 'run')}, {span(r['seconds'])} in all.",
+            cards.Why("That is the time they took on this computer. It is not a promise that a worker is quicker: it may be slower. What you gain is this computer left free for your own work. This only adds up your history; nothing has been set up, changed or sent."),
+            *note, tag="REVIEW", color=CYAN, stream=err)
+    shown = r["recs"]
+    runs, secs = sum(x["count"] for x in shown), sum(x["total"] for x in shown)
+    rest = (f"The other {r['kinds'] - len(shown)} ran {plural(r['commands'] - runs, 'time')}, {span(r['seconds'] - secs)} in all; the second command below lists them." if r["more"] else "")
+    _ui.table("The ones that take the most time", ["#", "runs", "time", "command", "offload reason"],
+              [[str(i), str(x["count"]), span(x["total"]), x["shape"], x["headline"]] for i, x in enumerate(shown, 1)], tag="RECOMMENDED", stream=out,
+              notes=(f"Together {plural(runs, 'run')}, {span(secs)}." + (" " + rest if rest else ""), "TIME is all the time those runs took on this computer. A command comes first when its offload reason weighs more; after that, the most time."))
+    if interactive:                                           # the y/n list follows, which is the next step
+        return
+    _ui.say("Pick the one you like", tag="NEXT", color=CYAN, stream=err, run_label=f"Check whether {name} can take it" + (", or see the rest" if r["more"] else ""),
+            run=["ct-run offload fit -- <the example command>", *(["ct-run offload log top --all"] if r["more"] else [])])
+
+
+def cmd_review(ctx, a, cfg=None):
+    """`ct-run offload review`: the summary and the ranked recommendations from this computer's own command log, then (at a terminal) one y/n per command to register it as a worker class on
+    every worker that can take it. `--declined` and `--forget N` show and undo the answers no. Without a terminal it changes nothing."""
+    from . import review_flow as rf
+    answers = rf.Answers(ctx.home, clock=ctx.clock)
+    if getattr(a, "declined", False):
+        return show_declined(answers)
+    if getattr(a, "forget", None):
+        if answers.forget(a.forget):
+            emit("That command will be asked about again", ("Number", a.forget), tag="DONE", color=GREEN, run="ct-run offload review")
+            return 0
+        return fail_from(refuse.error("review.forget.unknown", ("Number", a.forget), example="ct-run offload review --declined"))
+    log = command_log(ctx, cfg)
+    try:
+        r = review_of(log, ctx, ctx.host_load(), ctx.clock())
+    except OSError as e:
+        return fail_from(unreadable_log(log, e))
+    show_review(r, log, ctx.product, sys.stderr, sys.stdout, interactive=ctx.is_tty())
+    from . import histhint
+    histhint.mark_seen(ctx.home, r, answers, ctx.clock(), ctx.own_tools, ctx.review_ask_again_days, local_views(ctx, cfg))
+    if r["state"] == "ok":
+        run_review_flow(ctx, cfg, r, log)
+    return 0
+
+
+def show_declined(answers):
+    rows = answers.rows()
+    if not rows:
+        emit("No command has been answered no", "Nothing is held back from the review.", tag="NOTE", color=YELLOW)
+        return 0
+    _ui.table("Commands you answered no to", ["#", "answer", "command"], [[str(n), {"never": "never", "not-now": "not now"}.get(kind, kind), shape] for n, shape, kind, _ in rows], tag="ANSWERS", stream=sys.stdout,
+              notes=("Not now is asked again after a while; never is not asked again until you undo it.",))
+    _ui.related(("Ask about one again", "ct-run offload review --forget 1"))
+    return 0
+
+
+def run_review_flow(ctx, cfg, r, log):
+    """The y/n loop for the recommendations in `r`. The targets, the fleet and the folders come from `ctx` when a test or another caller supplies them; otherwise they are the real ones."""
+    from . import markers, review_flow as rf
+    answers = rf.Answers(ctx.home, clock=ctx.clock)
+    targets = ctx.review_targets(cfg) if hasattr(ctx, "review_targets") else rf.live_targets(ctx, cfg)
+    fleet = ctx.review_fleet(cfg) if hasattr(ctx, "review_fleet") else rf.LiveFleet(ctx, cfg, ctx_of=lambda w: ctx_for_worker(ctx, cfg, w))
+    folders = rf.folder_map(log.read(), r["recs"], home=Path.home())
+
+    def proposal_of(folder):
+        d = markers.detect(folder)
+        if not (d.found or d.problems):
+            return [], False
+        return markers.proposal_lines(d), bool(d.packages)
+    return rf.review(r["recs"], targets, fleet, answers, ask=ctx.ask, is_tty=ctx.is_tty, own_tools=ctx.own_tools, now=ctx.clock(), ask_again_days=ctx.review_ask_again_days,
+                     folder_of=lambda rec: folders.get(rec["shape"]), proposal_of=proposal_of)
+
+
+def ctx_for_worker(ctx, cfg, worker):
+    """The Context of one worker: this one for the main worker, a new one from that worker's own configuration for the rest."""
+    ents = place.entries(cfg) if cfg is not None else []
+    if not ents or worker == ents[0][0]:
+        return ctx
+    made = type(ctx).from_config(dict((e[0], e[1]) for e in ents)[worker])
+    made.ask, made.is_tty, made.run_admin, made.clock, made.sleep, made.max_in_flight, made.fleet = ctx.ask, ctx.is_tty, ctx.run_admin, ctx.clock, ctx.sleep, ctx.max_in_flight, ctx.fleet
+    return made
+
+
+def after_install_review(cfg, stream=None, host_load=None, now=None, ask=input, user_home=None):
+    """The same summary at the end of `ct-setup install`, on a terminal only. Never raises for a log it cannot read: that becomes a note. True when something was printed."""
+    from .cmdlog import CommandLog
+    stream = stream or sys.stderr
+    if not stream.isatty():
+        return False
+    log = CommandLog(Path(cfg.paths.client_home).expanduser(), own_tools=OWN_TOOLS)
+    try:
+        now = time.time() if now is None else now
+        r = review_of(log, cfg.offload, (host_load or hostload.read)(), now)
+        if r["state"] in ("empty", "short"):                 # too little to show value: offer to read in past shell commands, with its own yes
+            first_day_offers(cfg, log, ask, stream, user_home, now)
+            r = review_of(log, cfg.offload, (host_load or hostload.read)(), now)
+    except OSError as e:
+        from ..packages import card_safe
+        _ui.say("The summary of your command history could not be made", ("Log file", str(log.path)), cards.Why(card_safe(str(e))), tag="NOTE", color=YELLOW, stream=stream,
+                steps=["Run ct-run offload review to see it again."])
+        return True
+    show_review(r, log, cfg.identity.name if hasattr(cfg, "identity") else "the worker", stream, stream, interactive=r["state"] == "ok")
+    if r["state"] == "ok":
+        offer_review_flow(cfg, r, log, ask, stream)
+    return True
+
+
+def first_day_offers(cfg, log, ask, stream, user_home, now):
+    """The one-time import of past shell commands (client/histflow.py). A failure here is a note, never a failed install."""
+    from . import histflow
+    o = cfg.offload
+    try:
+        histflow.setup_offers(log, ask, stream, user_home or Path.home(), now, days=getattr(o, "import_days", 90), max_bytes=getattr(o, "import_max_mb", 200) * 1024 * 1024)
+    except Exception as e:
+        from ..packages import card_safe
+        _ui.say("The first-day setup could not go on", cards.Why(card_safe(str(e))), tag="NOTE", color=YELLOW, stream=stream, steps=["Run it whenever you like."], run="ct-run offload import")
+
+
+def offer_review_flow(cfg, r, log, ask, stream):
+    """At the end of setup: one question, whether to go through the recommendations now. A failure here is a note, never a failed install."""
+    try:
+        yes = ask(_ui.confirm_prompt("Go through them one at a time now?")).strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        yes = False
+    if not yes:
+        _ui.say("Register them later", "Nothing was set up. The same list, with one question per command, is one command away.", tag="NEXT", color=CYAN, stream=stream, run="ct-run offload review")
+        return
+    try:
+        ctx = Context.from_config(cfg)
+        ctx.ask = ask
+        run_review_flow(ctx, cfg, r, log)
+    except Exception as e:                                      # the install is done; this is an extra
+        from ..packages import card_safe
+        _ui.say("The review could not go on", cards.Why(card_safe(str(e))), tag="NOTE", color=YELLOW, stream=stream, steps=["Run it again whenever you like."], run="ct-run offload review")
+
+
 # ---- offload: what is worth running on the worker ----
-LOG_HELP = {"hook": ("(called by your coding assistant's hooks; you never run this yourself)", [("Installed once in your coding assistant's settings", "ct-run offload log hook pre")]),
+LOG_HELP = {"hook": ("(called by a hook before and after each command; you never run this yourself)", [("What a hook calls", "ct-run offload log hook pre")]),
             "top": ("rank the commands you run most that the worker could take",
                     [("The top 10 candidates", "ct-run offload log top"), ("Include shapes that are not candidates, with the reason", "ct-run offload log top --all"),
                      ("Only commands that usually take over a minute", "ct-run offload log top --min-seconds 60")]),
@@ -1095,6 +1381,11 @@ def cmd_offload(ctx, a, cfg):
         return cmd_fit(ctx, a.argv)
     if c == "measure":
         return cmd_measure(ctx, a, cfg)
+    if c == "review":
+        return cmd_review(ctx, a, cfg)
+    if c == "import":
+        from . import histflow
+        return histflow.cmd_import(ctx, a)
     if c == "recommend":
         return cmd_recommend(ctx, a, cfg)
     if c == "history":
@@ -1108,14 +1399,14 @@ def cmd_offload(ctx, a, cfg):
     if c != "log" or not a.log_cmd:
         emit("Where to start", ("offload log top", "which of your commands are worth running on the worker"), ("offload fit -- <cmd>", "is it registered, excluded or unknown?"),
              ("offload profile ... -- <cmd>", "test-run it on the worker (you approve it)"), ("offload propose <job>", "turn a profile result into a proposal"),
-             ("offload measure", "suggest the repeat settings from your own log"), ("offload recommend", "a better worker for a pinned command"), ("offload history / exclusions", "what was checked, and what does not fit"), tag="HELP", color=CYAN)
+             ("offload review", "what your own history says a worker could take, best first"), ("offload import", "read your past shell commands in once (each shell is its own yes)"), ("offload recommend", "a better worker for a pinned command"), ("offload measure", "suggest the repeat settings from your own log"), ("offload history / exclusions", "what was checked, and what does not fit"), tag="HELP", color=CYAN)
         return 0
     log = command_log(ctx, cfg)
     if a.log_cmd == "hook":
         try:
             log.hook(a.phase, sys.stdin.read())
         except Exception:
-            pass                                              # a hook must never get in the assistant's way
+            pass                                              # a hook must never get in the way of the command
         return 0
     if a.log_cmd == "show":
         emit(f"{len(log.read())} commands recorded", ("Log file", str(log.path) + ("" if log.path.exists() else "  (not created yet)")), tag="LOG", color=CYAN)
@@ -1126,22 +1417,25 @@ def cmd_offload(ctx, a, cfg):
         return 0
     recs = log.read()
     if not recs:
-        emit("Nothing recorded yet", ("Log file", log.path), tag="NOTE", color=YELLOW, steps=["Install your coding assistant's hooks: ct-run offload log hook pre|post"])
+        emit("Nothing recorded yet", ("Log file", log.path), tag="NOTE", color=YELLOW, steps=["Read in your past shell commands: ct-run offload import"])
         return 0
-    rows = log.rank(a.min_seconds, a.all, recs, ctx.repeat_runs, ctx.repeat_days)[:a.top]
+    host = ctx.host_load()
+    rows = log.rank(a.min_seconds, a.all, recs, ctx.repeat_runs, ctx.repeat_days, load_ratio=host["ratio"] if host else None, busy_ratio=ctx.busy_load_ratio, busy_min_seconds=ctx.busy_min_seconds)[:a.top]
+    busy_note = (f"Your computer is busy now: load {host['ratio']:.1f} per core on {plural(host['cores'], 'core')} (busy from {ctx.busy_load_ratio:g}). A live reading, not stored in the log: it only shows while the load lasts.",) \
+        if host and host["ratio"] >= ctx.busy_load_ratio else ()
     out = sys.stdout
     if not rows:
         emit("No candidates yet", "A candidate is repeated, slow, runs locally, and is not a git, network or package-manager command.", tag="NOTE", color=YELLOW)
         return 0
-    _ui.table("All command shapes" if a.all else "Candidates for offloading", ["#", "runs", "median", "total", "command shape"] + ([] if a.all else ["why it pays"]),
+    _ui.table("All command shapes" if a.all else "Candidates for offloading", ["#", "runs", "median", "total", "command shape"] + ([] if a.all else ["offload reason"]),
               [[str(i), str(r["count"]), "?" if r["median"] is None else f"{r['median']:.0f}s", f"{r['total']:.0f}s", (r["shape"] + (f"   [{r['reason']}]" if r["reason"] else ""), "warn" if r["reason"] else None)]
                + ([] if a.all else [r["headline"] or "-"]) for i, r in enumerate(rows, 1)], tag="CANDIDATES", stream=out,
-              notes=(*(() if a.all else (f"For {alias.show(ctx.product)}; median time at least {a.min_seconds:.0f} s, or {plural(ctx.repeat_runs, 'run')} in {plural(ctx.repeat_days, 'day')}.",)), f"From {len(recs)} commands recorded on this computer.", "RUNS is how many times you ran it, MEDIAN the usual time one run takes, TOTAL all the time you spent on it."))
+              notes=(*(() if a.all else (f"For {alias.show(ctx.product)}; median time at least {a.min_seconds:.0f} s, or {plural(ctx.repeat_runs, 'run')} in {plural(ctx.repeat_days, 'day')}.",)), f"From {len(recs)} commands recorded on this computer.", *busy_note, "RUNS is how many times you ran it, MEDIAN the usual time one run takes, TOTAL all the time you spent on it."))
     if a.all:
         verdict = {"met": "met", "not met": "no", "unknown": "?"}
         _ui.table("Every rung, for each command shape", ["#", *(f"rung {n}" for n in sorted(candidacy.NAMES)), "headline"],
                   [[str(i), *(verdict[x["verdict"]] for x in r["rungs"]), r["headline"] or "-"] for i, r in enumerate(rows, 1)], tag="RUNGS", stream=out,
-                  notes=("Rungs: " + ", ".join(f"{n} {candidacy.NAMES[n]}" for n in sorted(candidacy.NAMES)) + ".", "met = this reason applies; no = it does not; ? = cannot be judged yet (fewer AI tokens needs the AI layer).",
+                  notes=("Rungs: " + ", ".join(f"{n} {candidacy.NAMES[n]}" for n in sorted(candidacy.NAMES)) + ".", "met = this reason applies; no = it does not; ? = cannot be judged yet (fewer AI tokens needs the AI layer; your computer is busy needs a load reading).",
                          "The headline is the highest-weighted rung that is met (docs/design/OFFLOAD-REASONS.md)."))
     if not a.all:
         _ui.table("Most recent example of each", ["#", "example"], [[str(i), r["example"][:150]] for i, r in enumerate(rows, 1)], tag="EXAMPLES", stream=out)
@@ -1160,8 +1454,10 @@ def build_parser():
     s.add_argument("--file", action="append", metavar="F", help="attach one text file; repeat for more")
     s.add_argument("--dir", metavar="D", help="attach the text files under a folder")
     s.add_argument("--include", action="append", metavar="GLOB", help="with --dir: only these files, for example 'src/**/*.js'")
+    s.add_argument("--exclude", action="append", metavar="GLOB", help="with --dir: leave these files out, for example 'docs/**' (wins over --include)")
     s.add_argument("--no-pack", action="store_true", help="do not use the files this class was profiled with")
     s.add_argument("--send-incomplete", action="store_true", help="send the files that can be sent even when some could not be (the job would run on an incomplete set)")
+    s.add_argument("--resend-all", action="store_true", help="send every file again, even those this worker is thought to hold already (after a reset, or if a result says files are missing)")
     s.add_argument("--no-compress", action="store_true", help="on Direct, send a set over 1 GB as it is instead of compressed (for a worker that cannot unpack)")
     s.add_argument("--id", help="choose the job id (4 to 64 lowercase letters, digits and dashes)")
     s.add_argument("--wait", action="store_true", help="block until it finishes (the default in a terminal)")
@@ -1229,6 +1525,12 @@ def build_parser():
     hs.add_argument("--clear", action="store_true", help="forget the history")
     osp.add_parser("measure", add_help=False, help="suggest how often a command must repeat to count, from your own log (changes nothing)").add_argument(
         "--min-seconds", type=float, default=30.0, help="the usual time a single run must take to count as long (default %(default)s)")
+    rv = osp.add_parser("review", add_help=False, help="what your own command history says a worker could take, ranked, then register the ones you choose")
+    rv.add_argument("--declined", action="store_true", help="list the commands you said not now or never to")
+    rv.add_argument("--forget", metavar="N", help="ask about a command you said no to again (its number from --declined)")
+    im = osp.add_parser("import", add_help=False, help="read your past shell commands in once (zsh, bash, fish history), so the log is not empty on the first day")
+    im.add_argument("--source", action="append", choices=sorted(histimport.SOURCES), help="only this source; repeat for more")
+    im.add_argument("--clear", action="store_true", help="forget what was imported (commands recorded live stay)")
     osp.add_parser("recommend", add_help=False, help="for commands pinned to a worker: has another worker run it clearly faster? (changes nothing)")
     osp.add_parser("exclusions", add_help=False, help="commands that were test-run on the worker and do not fit")
     pf = osp.add_parser("profile", add_help=False, help="describe one exact command and have the worker measure it (needs your approval)")
@@ -1242,6 +1544,8 @@ def build_parser():
     pf.add_argument("--flag", action="append", metavar="-x=meaning", help="explain a flag; one per flag")
     pf.add_argument("--package", action="append", metavar="apt:name", help="software the worker lacks: apt:, npm: or pip:")
     pf.add_argument("--file", action="append", metavar="F"), pf.add_argument("--dir", metavar="D"), pf.add_argument("--include", action="append", metavar="GLOB")
+    pf.add_argument("--exclude", action="append", metavar="GLOB", help="with --dir: leave these files out (wins over --include)")
+    pf.add_argument("--use-detected-packages", action="store_true", help="put the packages the folder's marker files propose (pinned only) on this run")
     pf.add_argument("--send-incomplete", action="store_true", help="send the files that can be sent even when some could not be")
     pf.add_argument("--timeout-s", dest="timeout_s", type=int, help="the hard time limit for this run")
     pf.add_argument("--id"), pf.add_argument("--retry", action="store_true", help="profile again even if it was excluded before")
@@ -1304,7 +1608,7 @@ def main(argv=None, ctx=None, cfg=None):
             return cmd_setup(ctx, cfg or config.load())
         if cfg is not None and a.cmd in ("jobs", "classes", "submit", "result") and not getattr(a, "json", False):
             import atexit
-            atexit.register(show_hint, ctx)
+            atexit.register(show_hint, ctx, cfg)
             atexit.register(updatecheck_banner, cfg, ctx)                  # after the command's own output; never during it
         if cfg is not None and a.cmd in ("submit", "jobs", "result", "classes", "where", "queue"):
             health_sweep(ctx, cfg, a)

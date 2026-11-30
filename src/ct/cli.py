@@ -40,6 +40,7 @@ CT_HELP = (("status [--hours N]", "health, what it is doing, recent use, and the
            ("show <job>", "print a job file"),
            ("review <job>...", "show what waiting jobs will run, asking nothing"),
            ("quarantine [job]", "list results held back by the output guard, or read one"),
+           ("received [--last N]", "every job the Direct mailbox key sent here, as this worker saw it (when, class, what it did with it)"),
            ("output [job]", "the full output of a failed command (only its error lines were published)"),
            ("wake", "end idle or sleep now and look for jobs right away"),
            ("unlock", "clear a security lockdown after you have looked at it"),
@@ -104,7 +105,7 @@ class Context:
         direct = transport.for_config(cfg).kind == "direct"
         settings = Settings(state=state, registry_path=Path(cfg.path("registry")), tools_root=Path(cfg.path("tools")), tool_roots=tuple(cfg.isolation.tool_roots), isolation_mode=cfg.isolation.mode, isolation_purpose=cfg.isolation.purpose, pause_when_logged_in=cfg.availability.pause_when_logged_in, ignore_users=tuple(cfg.availability.ignore_users), window=cfg.availability.window, capacity=cfg.hardware.capacity,
                             max_load=cfg.hardware.max_load, max_temp_c=cfg.hardware.max_temp_c, product=name, identity=name,
-                            exec_argv=[sys.executable, "-m", "ct.cli", "exec"], require_netns=cfg.isolation.require_netns, profile_approval=cfg.transport.profile_approval if direct else "required", max_job_mb=cfg.hardware.max_job_mb, transport="direct" if direct else "github",
+                            exec_argv=[sys.executable, "-m", "ct.cli", "exec"], require_netns=cfg.isolation.require_netns, profile_approval=cfg.transport.profile_approval if direct else "required", max_job_mb=cfg.hardware.max_job_mb, cache_max_mb=cfg.cache.max_mb, pkg_keep_days=int(cfg.packages.keep_days), transport="direct" if direct else "github",
                             idle_after_s=int(cfg.schedule.idle_after_min) * 60, idle_fetch_s=0 if direct else int(cfg.schedule.idle_fetch_s),
                             sleep_after_s=int(cfg.schedule.sleep_after_min) * 60, sleep_fetch_s=0 if direct else int(cfg.schedule.sleep_fetch_s))      # Direct reads a local folder, so there is no reason to slow down: a job is picked up within seconds, idle or not
         gitio.harden_git_env(os.environ)
@@ -116,7 +117,8 @@ class Context:
         lock = alerts.Lockdown(state, notifier, seclog, product=name, remind_at=cfg.alerts.remind_hours, repeat_h=cfg.alerts.remind_repeat_h)
         keeper = results.OutputKeeper(state)
         sensors = runner.default_sensors()
-        pk = packages.Packages(cfg.path("tools"), state / "profile-env", product=name)
+        pk = packages.Packages(cfg.path("tools"), state / "profile-env", product=name, manifest_path=state / "apt-manifest.json",
+                               free_mb=lambda: (plat.disk_free_gb(state) or 0) * 1000)
         approvers = cfg.path("approvers")
 
         def origin_of(clone):
@@ -365,6 +367,23 @@ def cmd_output(ctx, jid=None):
     return 0
 
 
+def cmd_received(ctx, last=30):
+    """The worker's own record of the jobs that reached it through the Direct mailbox (spot-check F4): if the mailbox key was copied, this is where its use shows."""
+    rec = ctx.w.received
+    if rec is None:
+        emit("This worker does not use the Direct mailbox", "Jobs reach it through GitHub, where the queue repository's history is the record of who sent what.", tag="NOTE", color=YELLOW)
+        return 0
+    rows = rec.read(last)
+    if not rows:
+        emit("No job has come through the mailbox yet", tag="OK", color=GREEN)
+        return 0
+    names = {"queued": "queued", "awaiting_approval": "waiting for approval", "started_unapproved": "profile run, no approval needed", "rejected": "refused", "error": "worker error"}
+    blocks = cards.job_blocks([(r.get("id", ""), [("When", r.get("at", "")[:19].replace("T", " ")), ("Class", r.get("class") or "?"),
+                                                  ("What it did", names.get(r.get("outcome"), r.get("outcome") or "?") + (f" ({r['refusal']})" if r.get("refusal") else ""))]) for r in rows])
+    emit("Jobs the mailbox key sent", *blocks, "Written by this worker before the job ran; it holds no job contents. A job you did not send means the key was copied: ct-setup rotate-key.", tag="RECEIVED", color=CYAN)
+    return 0
+
+
 def cmd_prune_results(ctx, days=14, force=False):
     emit("Results repo", ctx.w.io.prune_results(days, ctx.w.s.prune_threshold, force=force), tag="PRUNE", color=CYAN)
     return 0
@@ -413,7 +432,7 @@ def finished_jobs(ctx, since=None):
         except (OSError, ValueError):
             continue
         t = parse_iso(r.get("finished"))
-        if t and r.get("status") not in ("awaiting_approval", "running") and (since is None or t >= since):
+        if t and r.get("status") not in ("awaiting_approval", "running", "needs-files") and (since is None or t >= since):
             out.append((t, r))
     return sorted(out, key=lambda x: x[0])
 
@@ -718,6 +737,8 @@ def main(argv=None, ctx=None, cfg=None):
             return cmd_unlock(ctx)
         if cmd == "output" and len(args) <= 1:
             return cmd_output(ctx, args[0] if args else None)
+        if cmd == "received":
+            return cmd_received(ctx, last=min(500, max(1, _value(args, "--last", 30, int))))
         if cmd == "prune-results":
             force = _flag(args, "--force")
             return cmd_prune_results(ctx, days=_value(args, "--days", 14, int), force=force)

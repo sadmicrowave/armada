@@ -80,7 +80,7 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 ### `files.name.path`: A file name could leave the job's folder
 
 - **Text:** bad file name: {name!r} ({reason})
-- **Protects:** Keeps a file inside the job's work folder: the name must be a relative path with no '..', empty part, control character or backslash, and a sane length. Nothing else about a name is checked on Linux and a Mac: an earlier character list refused names like helper@.service.in and protected nothing. A Windows worker also refuses what Windows reads as something else: a drive, a data stream, a device name, a trailing dot or space.
+- **Protects:** Keeps a file inside the job's work folder: the name must be a relative path with no '..', empty part, control character or backslash, and a sane length. Nothing else about a name is checked on Linux and a Mac: an earlier character list refused names like helper@.service.in and protected nothing. A Windows worker also refuses what Windows reads as something else: a drive, a data stream, a device name, a trailing dot or space (the client applies the same rules before sending when the worker says it runs Windows, and the worker checks again where it writes).
 - **Decided by:** worker
 - **Depends on:** nothing
 - **Configured:** not configurable
@@ -315,6 +315,15 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 - **Depends on:** the worker's free disk and memory; the worker release that can unpack (the one that publishes `compress`)
 - **Configured:** none: it follows the worker's free disk
 - **What to do:** Attach fewer files with --include on ct-run submit. Or send it again without compression: add --no-compress to the same command.
+
+### `files.cache.hash_mismatch`: A file does not match its hash
+
+- **Text:** a file was sent under hash {claimed}... but its content hashes to {actual}...; nothing was stored and the job was refused
+- **Protects:** A file is stored under the hash the worker computes from its content, so a sender cannot plant content under the name (hash) of another file.
+- **Decided by:** worker
+- **Depends on:** the worker release that publishes `cache` in registry.json
+- **Configured:** not configurable
+- **What to do:** Send the job again with ct-run submit: it hashes the files itself, so a damaged copy is not repeated. If it happens again on the same files, run ct-admin status for the worker and look at its security log.
 
 ## Format
 
@@ -796,6 +805,15 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 - **Configured:** not configurable
 - **What to do:** Send it again: ct-run submit does the compression itself, so a damaged copy is not repeated. Or add --no-compress to the same command.
 
+### `files.manifest.invalid`: The file list of this job is not valid
+
+- **Text:** the file list is not valid: {detail}
+- **Protects:** A manifest that is not exactly a set of named files with hashes, sizes and modes, or that does not match its own id or its blobs, is never run: the job could otherwise run on files nobody approved.
+- **Decided by:** worker
+- **Depends on:** the worker release that publishes `cache` in registry.json
+- **Configured:** not configurable
+- **What to do:** Send the job again with ct-run submit, which builds the list itself. Or send every file again, ignoring what the worker is thought to hold: add --resend-all to the same command.
+
 ## Limit
 
 ### `files.too_many`: Too many files are attached
@@ -932,6 +950,24 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 - **Configured:** the worker's hardware.max_job_mb (unset: automatic)
 - **What to do:** Send fewer or smaller files with --include on ct-run submit, or send it to a worker with more room.
 
+### `job.push.disk_nearly_full`: This worker's disk is nearly full
+
+- **Text:** {free} GB is free on this worker and {reserve} GB is kept in reserve, so it takes no job until space is back. Nothing was sent.
+- **Protects:** A worker's mailbox takes no push while the disk is below its reserve, so a client cannot fill the last of the disk, however small each job.
+- **Decided by:** worker
+- **Depends on:** the worker's free disk (the same reserve that stops it starting a job)
+- **Configured:** none: the reserve is 10% of the disk, at least 2 GB
+- **What to do:** On the worker, free disk space: ct-worker status shows how much is free. Or send it to another worker.
+
+### `job.push.too_big`: The job is too big for this worker
+
+- **Text:** this push is over the {ceiling} MB this worker accepts right now (plus {slack} MB for git); it was stopped and nothing was kept.
+- **Protects:** A worker's mailbox stops a push that is over what the worker accepts as a job, while it is still arriving, so one push cannot fill the disk before the job file is ever checked.
+- **Decided by:** worker
+- **Depends on:** the worker's free disk and memory, or hardware.max_job_mb
+- **Configured:** the worker's hardware.max_job_mb (unset: automatic)
+- **What to do:** Send fewer or smaller files with --include on ct-run submit, or send it to a worker with more room.
+
 ### `files.compress.over_worker_cap`: These files are too big for this worker, even compressed
 
 - **Text:** {count} is {size} before compression, over the {cap} MB this worker unpacks (a quarter of its free disk, and within its memory). Attach only the files the command needs (--include).
@@ -949,6 +985,15 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 - **Depends on:** the worker's free disk; the worker release that can unpack
 - **Configured:** the worker's disk reserve (10% of the volume, at least 2 GB)
 - **What to do:** Free some disk on the worker, or send it to a worker with more room. Or attach fewer files with --include, or add --no-compress to the same command.
+
+### `env.rebuild.timeout`: Fetching the packages took too long
+
+- **Text:** Rebuilding the packages for `{label}` took longer than {minutes} min, so the job did not start. Send it again to try again.
+- **Protects:** Fetching packages has its own time limit and is not charged to the job's, so a slow first fetch cannot make a good job look like it timed out; when it runs out the job does not start.
+- **Decided by:** worker
+- **Depends on:** the worker release that keeps shared environments (the one with packages.keep_days)
+- **Configured:** not configurable
+- **What to do:** Send the job again with the same command: the fetch starts over. If it keeps happening, check the worker's connection to the package servers with ct-admin status.
 
 ## Placement
 
@@ -1125,6 +1170,15 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 - **Configured:** not configurable
 - **What to do:** See which classes take files with ct-run classes.
 
+### `files.dir.empty`: There is nothing to send from this folder
+
+- **Text:** No file in the folder was left to send. Decided by {decided}; {left} left out.
+- **Protects:** A job that runs on no files answers a question about nothing, so a folder whose rules leave nothing to send is refused, with the rule that decided.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Open the folder's `.gitignore` and remove the rule that hides everything, or loosen `--include` and `--exclude`. To see what was left out by rule, read the note above.
+
 ### `files.incomplete`: Some files could not be sent
 
 - **Text:** {count} could not be sent, so the job would run on an incomplete set of files
@@ -1254,6 +1308,14 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 - **Depends on:** nothing
 - **Configured:** not configurable
 
+### `packages.markers.too_many`: The folder's marker files propose too many packages
+
+- **Text:** They propose {count} packages and a job takes at most {limit}.
+- **Protects:** The packages a folder's marker files propose are never cut to fit: a list that is too long is reported, so the job never runs without software the person was told about.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+
 ### `setup.job.running`: A job is running
 
 - **Text:** {running} is still running. Wait for it, or stop it (ct-admin kill), then try again; nothing was changed.
@@ -1352,6 +1414,24 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 - **What to do:** Run ct-setup install to see how the worker is connected.
 
 ## Error
+
+### `files.dir.missing`: That folder does not exist here
+
+- **Text:** The folder is not below the one you are in, or it was moved or deleted.
+- **Protects:** A folder that is not there is said to be missing, not reported as an empty selection, so a recipe used from another folder points at the real cause.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Run the command from the folder the class was profiled in. Or name the folder yourself: `ct-run submit <class> --dir <folder>`.
+
+### `pack.recipe.file_missing`: A file this class was profiled with is missing
+
+- **Text:** {reason}
+- **Protects:** A saved recipe may name single files; one that is gone is reported by name instead of stopping with a stack trace.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Run the command from the folder the class was profiled in. Or send the files yourself: `ct-run submit <class> --dir <folder>`.
 
 ### `result.not_ready`: No result yet
 
@@ -1827,6 +1907,14 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 - **Configured:** not configurable
 - **What to do:** Run the same command again once it is fixed: nothing is set up twice.
 
+### `profile.markers.none`: There is nothing detected to use
+
+- **Text:** No folder was given, or it has no marker file that proposes packages.
+- **Protects:** --use-detected-packages needs a folder to read the marker files from, so it never installs something the person was not shown.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+
 ### `registry.file.unreadable`: The registry file cannot be read
 
 - **Text:** cannot read {path}: {reason}
@@ -2093,3 +2181,84 @@ Every rule that refuses a job on the job path, defined once in `src/ct/refusals.
 - **Depends on:** nothing
 - **Configured:** not configurable
 - **What to do:** Try the connection again with ct-admin check. If it still fails, restore the old key from the file shown and run ct-setup install again.
+
+### `files.cache.damaged`: A file kept on the worker was damaged
+
+- **Text:** a file this job needs (hash {hash}...) no longer matches what was stored, so the job did not run; the damaged copy was removed
+- **Protects:** A file kept on the worker that no longer matches its hash (disk damage, or something changed it) is never run: the result would be wrong without saying so.
+- **Decided by:** worker
+- **Depends on:** the worker release that publishes `cache` in registry.json
+- **Configured:** not configurable
+- **What to do:** Send the job again with every file: add --resend-all to the same ct-run submit command. If it keeps happening, check the worker's disk with ct-admin status.
+
+### `files.cache.missing`: The worker needs some files again
+
+- **Text:** the worker does not hold {count} of this job's (it was reset, or it cleared old files to make room); this computer sends them when it next looks at the job, and the job then runs
+- **Protects:** A worker that was reset or that evicted a file cannot run on files it does not have, so it says which it lacks and the client sends exactly those, with no new approval.
+- **Decided by:** both
+- **Depends on:** the worker release that publishes `cache` in registry.json
+- **Configured:** cache.max_mb on the worker
+- **What to do:** Run ct-run result JOB: it sends the missing files and the job then runs. Or send every file again: add --resend-all to the same ct-run submit command.
+
+### `files.cache.source_changed`: Some files changed since the job was sent
+
+- **Text:** {count} the worker needs have changed or gone on this computer since the job was sent, so they cannot be sent for this job
+- **Protects:** The worker needs files that this computer no longer has in the form that was approved; sending the changed ones would run a different job than the one approved.
+- **Decided by:** client
+- **Depends on:** the worker release that publishes `cache` in registry.json
+- **Configured:** not configurable
+- **What to do:** Send the job again: run the same ct-run submit command with --resend-all added.
+
+### `env.rebuild.failed`: The packages for a class could not be fetched
+
+- **Text:** The packages for `{label}` {state}: {detail}. Check that the worker can reach the package servers, then send the job again.
+- **Protects:** A job is never run with missing software: when the packages cannot be fetched (they were removed after a long idle time, or never built) the job does not start and is not marked as unable to run here.
+- **Decided by:** worker
+- **Depends on:** the worker release that keeps shared environments (the one with packages.keep_days)
+- **Configured:** packages.keep_days on the worker
+- **What to do:** Send the job again once the worker can reach the package servers (the tool's own error is in the message). Run ct-admin status for the worker to see whether it is online and has free disk.
+
+### `env.rebuild.no_space`: Not enough free disk to fetch the packages
+
+- **Text:** Not enough free space to rebuild the packages for `{label}` (need {need} MB, have {have} MB); freed {freed} MB of the oldest unused environments and it is still too little.
+- **Protects:** A rebuild that cannot fit on the disk would fail half way and leave the machine full, so it is refused before it starts after freeing what could be freed.
+- **Decided by:** worker
+- **Depends on:** the worker release that keeps shared environments (the one with packages.keep_days)
+- **Configured:** packages.keep_days on the worker (a smaller number frees space sooner)
+- **What to do:** Free some disk on the worker, or send the job to a worker with more room. Or lower packages.keep_days on the worker so unused environments go sooner.
+
+### `review.log.unreadable`: The command log could not be read
+
+- **Text:** {reason}
+- **Protects:** The summary reads only this computer's own command log; when that cannot be read it says so with the system's own words instead of showing numbers made from nothing.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Open the log file named above and make it readable by you (it is your own file). Or delete it with the second command below: the hooks start a new log from the next command.
+
+### `review.forget.unknown`: No command has that number
+
+- **Text:** The numbers come from the list of commands you answered no to.
+- **Protects:** Forgetting an answer is by the number the list shows, so one command is undone and never a wrong one.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** List them with the command below, then use a number from it.
+
+### `review.answers.unreadable`: Your remembered answers could not be read
+
+- **Text:** They are started again from nothing.
+- **Protects:** The remembered answers are only a convenience; when the file is damaged the review starts them again and says so instead of stopping.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Nothing to do: the review asks again about the commands you had answered.
+
+### `import.log.unwritable`: The command log could not be written to
+
+- **Text:** {reason}
+- **Protects:** The one-time import adds rows to the private command log; when that cannot be written the import says so with the system's own words.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Make the log file named above writable by you (it is your own file), then run the import again.
