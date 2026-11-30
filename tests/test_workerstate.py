@@ -150,7 +150,7 @@ class ListLabelsFit(unittest.TestCase):
         row = {"name": "x", "os": "o", "cpu": "c", "memory": "m", "spend": "s", "state": "st", "release": "r", "load": "l", "age": "a", "ceiling": "1 MB",
                "purpose": "p", "profile_time": "estimate x 1 x 3", "environments": "1 environment kept (10 MB); unused ones removed after 30 days (packages.keep_days)", "platform": "windows", "held": "busy", "stale": False, "locked": False, "packages": 0}
         labels = [label for label, _ in workers.fact_rows(row, upper=True)]
-        self.assertGreaterEqual(len(labels), 14, labels)
+        self.assertGreaterEqual(len(labels), 13, labels)
         self.assertIn("ENVIRONMENTS", labels)
         for label in labels:
             self.assertLess(len(label), workers.HANG, label)

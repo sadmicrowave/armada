@@ -455,7 +455,7 @@ class Worker:
                 action = (reg.get("actions") or {}).get(cls.get("action"))
                 if not isinstance(action, dict):
                     raise refusals.refuse("job.action.missing")
-                if job.get("files"):
+                if job.get("files") or job.get("prompt"):
                     raise refusals.refuse("job.root.params_only")
                 from . import actions as actions_mod
                 argv = actions_mod.build_argv(action, params)               # only to validate the parameters now; the helper builds it again from the root-owned registry
