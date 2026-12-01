@@ -226,6 +226,24 @@ Every rule that refuses a job on the job path, defined once in `src/armada/refus
 - **Configured:** not configurable
 - **What to do:** Run it in a terminal and answer the question.
 
+### `win.release.none_trusted`: No Windows release is signed by a trusted key
+
+- **Text:** These tags were found but none is signed by a key in {path}: {tags}.
+- **Protects:** A tag nobody trusted signed is never installed on a Windows worker, so a moved or forged tag cannot choose what it runs.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Ask the project's owner for a signed release-win tag, or add the signer's key to that file if you trust it. Nothing was changed on the Windows computer.
+
+### `win.release.no_trust_list`: There is no list of trusted signing keys, so the Windows release was NOT checked
+
+- **Text:** {path} does not exist, so this computer cannot tell whether the newest release-win tag was signed by the project's owner or by someone else.
+- **Protects:** With no list of trusted signing keys nothing says who made a Windows release, so it is never installed unless the person asks for that by name (--allow-unverified).
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Create allowed_signers in your client folder with the project owner's SSH public key, or add --allow-unverified to the same command to continue without the check. Nothing was changed on the Windows computer.
+
 ### `win.arg.url`: That is not a release source the installer will fetch from
 
 - **Text:** not an https release source this will fetch from: {value!r}

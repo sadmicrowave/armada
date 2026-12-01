@@ -198,9 +198,9 @@ def verdict_card(host, v, card=None):
         card("This computer cannot be a worker yet", ("Computer", host), *rows, tag="NOT YET", color=RED, steps=v.fixes or None, steps_label="How to fix it", stream=sys.stderr)
 
 
-def windows_factory(win_installer_factory, win_runner, say, find_release, ui):
+def windows_factory(win_installer_factory, win_runner, say, find_release, ui, allow_unverified=False):
     """The installer for a Windows worker: the one given (tests), or the real one."""
-    return win_installer_factory or (lambda conf, home, name, host, user_, suggest: winsetup.WindowsInstaller(conf, home, name, host, user_, suggest, run=win_runner, say=say, find_release=find_release, styled=ui is not None))
+    return win_installer_factory or (lambda conf, home, name, host, user_, suggest: winsetup.WindowsInstaller(conf, home, name, host, user_, suggest, run=win_runner, say=say, find_release=find_release, styled=ui is not None, allow_unverified=allow_unverified))
 
 
 def is_windows_worker(raw):
@@ -400,7 +400,7 @@ def run(a, host, ask, ssh_factory, say, *, ui=None, installer_factory=None, scan
         if found[0] is MAIN:
             return MAIN
         return rerun(a, cfg, wfile, found[1], found[1][2].get("server", {}).get("host") or a.worker, ui, ask, say, notice, installer_factory, interactive,
-                     windows_factory(win_installer_factory, win_runner, say, find_release, ui))
+                     windows_factory(win_installer_factory, win_runner, say, find_release, ui, getattr(a, "allow_unverified", False)))
     if not target:
         target, code = scan_for(hosts, ui, ask, say, notice, interactive, scan=scan, resolve=resolve, networks=networks, command=command, banner="install" if command == "install" else "add worker")
         if target is None:
@@ -408,7 +408,7 @@ def run(a, host, ask, ssh_factory, say, *, ui=None, installer_factory=None, scan
     if target in hosts:
         ex = existing_worker(target, wfile)
         if ex is not None:
-            return rerun(a, cfg, wfile, ex, target, ui, ask, say, notice, installer_factory, interactive, windows_factory(win_installer_factory, win_runner, say, find_release, ui))
+            return rerun(a, cfg, wfile, ex, target, ui, ask, say, notice, installer_factory, interactive, windows_factory(win_installer_factory, win_runner, say, find_release, ui, getattr(a, "allow_unverified", False)))
         if command == "install" and target == cfg.server.host:
             return MAIN
         notice("That computer is already one of your workers", f"{target} is in your configuration. To set it up again: arm-setup install --worker NAME; to see it: arm-admin workers.", tag="NOTE", color=YELLOW, run="arm-admin workers", stream=sys.stderr)
@@ -422,7 +422,7 @@ def run(a, host, ask, ssh_factory, say, *, ui=None, installer_factory=None, scan
         return 1
     v = (assess or assess_mod.assess)(target, user, int(getattr(a, "port", 22) or 22))
     if v.windows:
-        return windows_worker(a, cfg, wfile, names, target, user, ui, ask, say, notice, interactive, windows_factory(win_installer_factory, win_runner, say, find_release, ui))
+        return windows_worker(a, cfg, wfile, names, target, user, ui, ask, say, notice, interactive, windows_factory(win_installer_factory, win_runner, say, find_release, ui, getattr(a, "allow_unverified", False)))
     verdict_card(target, v, notice)
     if not v.meets:
         return 1

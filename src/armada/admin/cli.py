@@ -472,6 +472,8 @@ def _update_this_computer(ctx, a, tag):
 
 def cmd_update(ctx, a):
     """Is there a newer release? Show what changed, then (only if you say yes) update this computer and, separately, the worker."""
+    if _is_windows(ctx):                                              # a Windows worker has its own release line and its own update step
+        return update_windows_worker(ctx, a, _latest_windows_release(ctx, getattr(a, "allow_unverified", False)))
     entry, tag = _latest_release(ctx)
     state = workers.read_state(ctx.repos.results) or {}
     if not tag:
@@ -494,9 +496,79 @@ def cmd_update(ctx, a):
     return 0
 
 
+def _is_windows(c):
+    return (workers.read_state(c.repos.results) or {}).get("platform") == "windows"
+
+
+def _latest_windows_release(ctx, allow_unverified=False):
+    """The Windows release to install (docs/design/WINDOWS-UPDATE.md): the newest signed tag when this computer has an allowed_signers list, else the newest tag, said to be unchecked. Asked once."""
+    from ..setup import winrelease
+    entry = winrelease.choose_release(ctx.source.url, Path(ctx.home) / "allowed_signers", allow_unverified=allow_unverified)
+    if "error" in entry:
+        raise refuse.error("update.check_failed", steps=[f"Is {ctx.source.url} reachable? Try: git ls-remote --tags {ctx.source.url}"], reason=entry["error"])
+    return entry
+
+
+def update_windows_worker(c, a, entry, outcomes=None, wait_s=600, runner=None, selftest=None):
+    """Bring one installed Windows worker to `entry` (from _latest_windows_release): ask, wait for a running job, swap, self-test, roll back on failure. Returns the exit code; `outcomes` gets (name, what)."""
+    from ..setup import winrelease, winupdate, wintools
+
+    def done(what, rc):
+        if outcomes is not None:
+            outcomes.append((c.name, what))
+        return rc
+    name = alias.show(c.name)
+    if entry.get("no_signers"):
+        path = str(Path(c.home) / "allowed_signers")
+        emit("NOT CHECKED: there is no list of trusted signing keys, so the Windows release was not installed", ("Worker", name), ("Missing", path),
+             "Without it this computer cannot tell whether the release was signed by the project's owner or by someone else. Nothing was changed on the Windows computer.", tag="REFUSED", color=RED,
+             steps=winrelease.trust_list_steps(path), steps_label="What to do")
+        return done("left", 1)
+    if not entry.get("tag"):
+        if entry.get("skipped"):
+            emit("No Windows release is signed by a trusted key", ("Worker", name), ("Tags found", ", ".join(entry["skipped"])), ("Trust list", str(Path(c.home) / "allowed_signers")),
+                 "Nothing was changed on the Windows computer.", tag="NOT CHANGED", color=YELLOW)
+        else:
+            emit("No Windows release yet", ("Worker", name), f"{c.source.url} has no release-win-X.Y.Z tag.", tag="NOTE", color=YELLOW)
+        return done("left", 1 if entry.get("skipped") else 0)
+    run = runner or wintools.ssh_runner(c.ssh.user, c.ssh.host, c.ssh.port)
+    try:
+        have = winupdate.installed(run)
+    except wintools.WinToolsError as e:
+        emit("The Windows worker could not be read", ("Worker", name), ("Said", f"{e.what}: {e.detail}"), "Nothing was changed.", tag="FAILED", color=RED,
+             steps=[f"Is it on and reachable? Try: ssh {c.ssh.target} hostname"], steps_label="What to do")
+        return done("failed", 1)
+    if have == entry["commit"]:
+        emit("Already current", ("Worker", name), ("Release", f"{entry['tag']} ({entry['commit'][:9]})"), tag="OK", color=GREEN)
+        return done("current", 0)
+    emit("A Windows release is available", ("Worker", name), ("Installed", have[:9] or "unknown"), ("Latest", f"{entry['tag']} ({entry['commit'][:9]})"),
+         ("Signature", "checked against your trusted keys" if entry.get("verified") else "not checked: --allow-unverified was given and there is no allowed_signers list on this computer"), tag="UPDATE", color=CYAN)
+    if getattr(a, "check", False):
+        return done("left", 0)
+    if not c.confirm(f"Install {entry['tag']} on {c.ssh.host} now? (it stops the worker for a moment, tests it, and puts the old release back if the test fails)", a.yes):
+        emit("The worker was not touched", ("Worker", name), tag="NOTE", color=YELLOW)
+        return done("left", 0)
+    if not winupdate.wait_until_idle(c.repos, wait_s):
+        emit("A job is running, so the worker was left as it is", ("Worker", name), "Updating stops the worker, which would end that job. Nothing was changed.", tag="NOT CHANGED", color=YELLOW,
+             steps=["Run the update again when the job has finished."], steps_label="What to do")
+        return done("left", 1)
+    try:
+        r = winupdate.update(run, c.source.url, entry["commit"], selftest or (lambda: winupdate.selftest(c.repos)))
+    except wintools.WinToolsError as e:
+        emit("The update failed and the old release could not be put back", ("Worker", name), ("Said", f"{e.what}: {e.detail}"), tag="FAILED", color=RED)
+        return done("failed", 2)
+    if r["rolled_back"]:
+        emit("The update failed and the previous release was put back", ("Worker", name), ("Said", r["detail"]), tag="ROLLED BACK", color=YELLOW)
+        return done("failed", 1)
+    emit("The Windows worker is updated", ("Worker", name), ("Release", f"{entry['tag']} ({entry['commit'][:9]})"), "A test job ran on it and came back.", tag="DONE", color=GREEN)
+    return done("installed", 0)
+
+
 def update_plan(c, entry, home):
     """What `update` would do to one worker: "left" (it runs another platform), "current" (provably at or ahead of the release) or "update" (behind, or its release is not known: apply decides over SSH)."""
     state = workers.read_state(c.repos.results) or {}
+    if state.get("platform") == "windows":
+        return "windows", None                                       # its own release line, looked up and verified separately (update_windows_worker)
     if state.get("platform") and state["platform"] != release.PLATFORM:
         return "left", state["platform"]
     rel = state.get("release")
@@ -513,32 +585,47 @@ def update_roster(ctx, targets, entry, tag, plans):
     for (name, c), (what, extra) in zip(targets, plans):
         by.setdefault(what, []).append(f"{alias.show(name)} ({c.ssh.host}{', runs ' + extra if what == 'left' else ''})")
     rows = [("This computer", f"{__version__} to {tag}" if local else f"{__version__}, already current")]
-    rows += [(label, ", ".join(by[key])) for key, label in (("update", "To update"), ("current", "Already current"), ("left", "Left alone")) if key in by]
+    rows += [(label, ", ".join(by[key])) for key, label in (("update", "To update"), ("windows", "Windows, to check"), ("current", "Already current"), ("left", "Left alone")) if key in by]
     emit(f"The update would touch {plural(len(targets) + 1, 'device')}", *rows, ("Release", f"{tag} ({entry['commit'][:9]})"), tag="ROSTER", color=CYAN, stream=sys.stdout)
 
 
 def cmd_update_fleet(ctx, targets, a):
-    """`update` with several workers: the release is looked up once, what changed is shown once, this computer is updated once, then each worker is updated in turn like `apply` does, and one card says how each went."""
+    """`update` with several workers: the release is looked up once, what changed is shown once, this computer is updated once, then each worker in turn like `apply` does, and one card says how each went.
+    A Windows worker has its own release line: it is looked up once more, only if there is one, and updated by its own step (update_windows_worker)."""
     entry, tag = _latest_release(ctx)
-    if not tag:
+    plans = [update_plan(c, entry or {}, ctx.home) if tag else (("windows", None) if _is_windows(c) else ("left", "no release")) for _, c in targets]
+    win = [t for t, (w, _) in zip(targets, plans) if w == "windows"]
+    if not tag and not win:
         emit("No releases yet", f"{ctx.source.url} has no release-X.Y.Z tag.", tag="NOTE", color=YELLOW)
         return 0
-    plans = [update_plan(c, entry, ctx.home) for _, c in targets]
-    local = updatecheck.pending(entry, __version__)
-    if not local and all(w == "current" for w, _ in plans):
+    local = updatecheck.pending(entry, __version__) if tag else None
+    if tag and not local and all(w in ("current", "windows") for w, _ in plans) and not win:
         emit("Up to date", f"This computer is on {__version__}, every worker is at {tag}.", tag="OK", color=GREEN)
         return 0
-    emit("A new release is available", ("Latest release", f"{tag} ({entry['commit'][:9]})"), ("This computer", __version__), tag="UPDATE", color=CYAN)
-    _show_release_notes(ctx, tag)
-    update_roster(ctx, targets, entry, tag, plans)
-    if a.check:
+    if tag:
+        emit("A new release is available", ("Latest release", f"{tag} ({entry['commit'][:9]})"), ("This computer", __version__), tag="UPDATE", color=CYAN)
+        _show_release_notes(ctx, tag)
+        update_roster(ctx, targets, entry, tag, plans)
+    if a.check and not win:
         return 0
-    if local:
+    if local and not a.check:
         _update_this_computer(ctx, a, tag)
-    todo = [t for t, (w, _) in zip(targets, plans) if w != "current"]
-    sub = argparse.Namespace(rev=entry["commit"], yes=a.yes, force=False, no_verify=False, full=False, outcomes=[(n, "current") for (n, _), (w, _) in zip(targets, plans) if w == "current"], worker=None, cmd="apply")
-    rc = run_fleet(ctx, "apply", todo, sub, label="update") if todo else 0
-    fleet_apply_summary(sub.outcomes, entry["commit"], verb="update")
+    todo = [t for t, (w, _) in zip(targets, plans) if w not in ("current", "windows") and tag]
+    outcomes = [(n, "current") for (n, _), (w, _) in zip(targets, plans) if w == "current"]
+    sub = argparse.Namespace(rev=entry["commit"] if tag else None, yes=a.yes, force=False, no_verify=False, full=False, outcomes=outcomes, worker=None, cmd="apply")
+    rc = run_fleet(ctx, "apply", todo, sub, label="update") if todo and not a.check else 0
+    if win:
+        wentry = _latest_windows_release(ctx, getattr(a, "allow_unverified", False))
+        for name, c in win:
+            _ui.show([cards.rule(f"update: {alias.show(name)}", "WORKER", _ui.PRIMARY)], stream=sys.stdout)
+            try:
+                rc = max(rc, update_windows_worker(c, a, wentry, outcomes) or 0)
+            except ClientError as e:
+                fail_from(e)
+                outcomes.append((name, "failed"))
+                rc = max(rc, 2)
+    if not a.check:
+        fleet_apply_summary(outcomes, entry["commit"] if tag else wentry["commit"], verb="update")
     return rc
 
 
@@ -1391,7 +1478,7 @@ def apply(ctx, a):
     if theirs and theirs != release.PLATFORM:                                                   # this release installs on Linux; another platform has its own release line
         emit("This release is not for that worker", ("Worker", alias.show(ctx.name)), ("It runs", theirs), ("This release is for", release.PLATFORM),
              "Nothing was changed. A worker on another platform is brought up to date with the release line made for it.", tag="NOT CHANGED", color=YELLOW,
-             steps=["Updating a Windows worker that is already installed is not built yet (docs/design/WINDOWS-SPECIAL-USE.md); its own release line exists."] if theirs == "windows" else None, steps_label="What to do")
+             steps=["Update a Windows worker with: arm-admin update --worker NAME (it has its own release line, release-win-X.Y.Z)."] if theirs == "windows" else None, steps_label="What to do")
         if outcomes is not None:
             outcomes.append((ctx.name, "left"))
         return 1
@@ -1552,6 +1639,7 @@ def build_parser():
     yes(s)
     s = sp.add_parser("update", add_help=False)
     s.add_argument("--check", action="store_true", help="only say whether a newer release exists; change nothing")
+    s.add_argument("--allow-unverified", action="store_true", help="a Windows worker: use the newest release even though there is no allowed_signers list to check who signed it (never the default)")
     yes(s)
     s = sp.add_parser("workers", add_help=False)
     s.add_argument("action", nargs="?", choices=["list", "add", "remove", "use", "rename"], help="list (default): compare the workers; add or remove one; use: dedicate a command to a worker; rename: give a worker a name here (an alias)")
