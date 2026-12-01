@@ -80,6 +80,7 @@ def build_parser():
         s.add_argument("--set", action="append", default=[])
         s.add_argument("--source", default=str(ROOT))
         s.add_argument("--rev")
+        s.add_argument("--address", help="server only: the address the administrator used to reach this computer (the installer passes it, so a hint can print it)")
         s.add_argument("--queue-key")
         s.add_argument("--results-key")
         s.add_argument("--wait-for-keys", type=int, default=0, metavar="SECONDS")
@@ -458,7 +459,7 @@ def main(argv=None, host=None, ask=input, repos_factory=None, ssh_factory=None, 
         if screen_ is not None and not a.no_banner:
             screen_.banner(a.cmd)
         if a.cmd == "server":
-            setup = ServerSetup(host, a.source, ask=ask if interactive else None, say=say, dry_run=dry, given=given, use_defaults=not interactive, rev=a.rev, wait_for_keys=a.wait_for_keys,
+            setup = ServerSetup(host, a.source, ask=ask if interactive else None, say=say, dry_run=dry, given=given, use_defaults=not interactive, rev=a.rev, address=a.address, wait_for_keys=a.wait_for_keys,
                                 approver_pubkey=(Path(a.approver_file).read_text() if a.approver_file else None),
                                 mailbox_pubkey=(Path(a.mailbox_key_file).read_text() if a.mailbox_key_file else None), verbose=a.verbose, ui=screen_, advanced=a.advanced,
                                 confirm=(lambda p: ask(_ui.confirm_prompt(f"{p}")).strip().lower() == "y") if interactive else (lambda p: True), **overrides)

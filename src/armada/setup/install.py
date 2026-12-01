@@ -15,6 +15,7 @@ import io
 import json
 import socket
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -363,6 +364,7 @@ class Installer:
         self._heading("The server", "3 of 4")
         # no bytecode: root runs this from the administrator's folder and must not leave files there that the administrator cannot remove
         base = (f"env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={d}/src python3 -m armada.setup server --no-banner --answers {d}/answers.toml --rev {rev} --source {d}"
+                + (f" --address {shlex.quote(str(self.ssh.host))}" if getattr(self.ssh, "host", None) else "")
                 + (f" --approver-file {d}/approver.pub" if getattr(self, "approver_sent", False) else "") + (f" --mailbox-key-file {d}/mailbox-client.pub" if getattr(self, "mailbox_sent", False) else "") + (" --verbose" if self.verbose else ""))
         if self.dry_run:
             r = self.ssh.capture(base)

@@ -63,9 +63,10 @@ def deploy_key_commands(cfg, pubkeys):
 class ServerSetup:
     def __init__(self, host, source, *, ask=None, say=None, confirm=None, dry_run=True, given=None, use_defaults=False, rev=None,
                  systemctl=None, sysctl=None, sandbox=None, is_root=None, install=update.install_release, registry_installer=update.install_registry,
-                 install_packages=None, wait_for_keys=0, sleep=time.sleep, clock=time.monotonic, ui=None, advanced=False, approver_pubkey=None, mailbox_pubkey=None, verbose=False, calibrator=calibration.measure):
+                 install_packages=None, wait_for_keys=0, sleep=time.sleep, clock=time.monotonic, ui=None, advanced=False, approver_pubkey=None, mailbox_pubkey=None, verbose=False, calibrator=calibration.measure, address=None):
         say = say or _sink()
         self.calibrator = calibrator
+        self.address = address                          # how the administrator reached this computer (the worker's own configuration has no host)
         self.host, self.source, self.ask, self.say, self.confirm = host, Path(source), ask, say, confirm
         self.dry_run, self.given, self.use_defaults, self.rev = dry_run, given or {}, use_defaults, rev
         self.systemctl, self.sysctl, self.sandbox, self.install = systemctl, sysctl, sandbox, install
@@ -387,6 +388,10 @@ class ServerSetup:
             self.note("repository clones", "waiting", "add the deploy keys, then run again")
         return bool(pending)
 
+    def reach_host(self):
+        """The address to print in a hint: the configured host, else the one the administrator used to reach this computer (the worker's own configuration has no host)."""
+        return self.cfg.server.host or self.address or "<this computer>"
+
     def registry_step(self):
         """Install the job registry the worker will trust (the queue repository's, validated; the core pack on a brand-new install)."""
         if self.dry_run:
@@ -397,7 +402,7 @@ class ServerSetup:
                                              install_packages=self.install_packages, out=self.say)
         except update.FetchError as e:                                     # the worker could not even read the queue repository: not a problem with its contents
             c = self.cfg
-            raise refuse.error("server.queue.unreadable", steps=[f"See the real reason: ssh -t {c.server.admin_user}@{c.server.host} 'sudo -u {c.server.worker_user} git -C {c.path('queue_clone')} fetch origin'",
+            raise refuse.error("server.queue.unreadable", steps=[f"See the real reason: ssh -t {c.server.admin_user}@{self.reach_host()} 'sudo -u {c.server.worker_user} git -C {c.path('queue_clone')} fetch origin'",
                               "If it says Permission denied (publickey): run arm-setup install again; it adds the missing deploy key on GitHub.",
                               "If it says could not resolve host, or timed out: check the server's internet connection, then run arm-setup install again.",
                               "If it says cannot change to the folder, Permission denied: the folder belongs to another account. ls -l shows the owner; run arm-setup install --set server.worker_user=<that owner>."], reason=str(e))
