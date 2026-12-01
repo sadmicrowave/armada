@@ -22,6 +22,11 @@ Nothing in `arm-run` can change what the worker is allowed to do. It only sends 
 | `setup` | clone the two repositories into the client home (`~/.armada` by default) |
 | `submit <class> [-p name=value]... [--prompt T] [--file F] [--dir D --include G --exclude G] [--resend-all] [--wait] [--timeout S]` | validate the parameters against the worker's published registry, push `jobs/<id>.json` to the `jobs` branch, optionally wait. A folder goes as a list of file hashes plus only the files the worker lacks, so a repeat run sends what changed (`--resend-all` sends every file again; see [jobs](jobs.md), "Repeat runs") |
 | `result <job> [--wait]` | read a result; `--wait` polls (exit 0 only for status `ok`, 3 if the worker is locked, 1 on timeout) |
+| `where <class>` | which worker a job of that class would go to, and why |
+| `use [worker] [--command CLASS] [--clear]` | pin this folder (or one job class) to a worker, or show what is pinned; the orchestrator places the rest |
+| `patch <job> [--apply] [--out FILE]` | show the changes a job made to the folder it was sent, save them, or apply them here after asking (nothing is committed) |
+| `audit [job] [-n N] [--json]` | the trail of jobs sent from this computer; one job gives its whole story, including the jobs it was sent again as |
+| `queue cancel <job>` | take a waiting job off the list |
 | `jobs [-n N]` | recent jobs and those waiting for approval, with the command to approve each |
 | `classes` | the classes the worker published, their cost, tier and limits, plus pending proposals |
 | `prune [--days N]` | squash old job files out of the `jobs` branch |
