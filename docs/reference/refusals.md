@@ -2051,6 +2051,15 @@ Every rule that refuses a job on the job path, defined once in `src/armada/refus
 - **Depends on:** nothing
 - **Configured:** not configurable
 
+### `install.server.connection_lost`: The connection to the worker was lost
+
+- **Text:** Nothing came back from {host} for about a minute, so this computer ended the session. The worker may still be finishing a step: a firewall rule it just switched on can cut the session it was started from.
+- **Protects:** The SSH session to the worker ended with no exit code from the worker: no reply for about a minute (keep-alives are on), or the connection was cut.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Test the connection to the worker (it must be on):  ssh {target} true Then run arm-setup install again; it continues where it left off.
+
 ### `install.server.stopped`: The server setup stopped
 
 - **Text:** Read the messages above. Running arm-setup install again continues where it left off.

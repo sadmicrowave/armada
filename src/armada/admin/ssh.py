@@ -66,9 +66,12 @@ class Ssh:
     def quote(args):
         return " ".join(shlex.quote(str(x)) for x in args)
 
-    def capture(self, remote):
-        """Run `remote` (one command line) with no terminal. Returns the CompletedProcess; raises ClientError if SSH itself failed."""
-        r = self._run(self.argv(remote, batch=True), capture_output=True, text=True)
+    def capture(self, remote, timeout=None):
+        """Run `remote` (one command line) with no terminal. Returns the CompletedProcess; raises ClientError if SSH itself failed (or, with `timeout`, if it gave no answer in that many seconds)."""
+        try:
+            r = self._run(self.argv(remote, batch=True), capture_output=True, text=True, **({"timeout": timeout} if timeout else {}))
+        except subprocess.TimeoutExpired:
+            raise refuse.error("ssh.connect_failed", ("Host", self.host), example=f"ssh {self.target} true", reason=f"no answer from {self.host} in {timeout} seconds (a firewall on the worker may be holding the connection)")
         if r.returncode == 255:
             raise refuse.error("ssh.connect_failed", ("Host", self.host), example=f"ssh {self.target} true", reason=((r.stderr or "").strip().splitlines()[-1:] or ["No error text was returned."])[-1])
         return r

@@ -54,7 +54,7 @@ class FakeSsh:
         self.exists = {"/run/systemd/system"}
         self.calls, self.sent, self.popen_calls, self.rc, self.connect = [], [], [], rc, connect
 
-    def capture(self, remote):
+    def capture(self, remote, timeout=None):
         self.calls.append(remote)
         if not self.connect:
             raise ClientError("Could not connect to worker.example", "Permission denied (publickey)")
@@ -200,7 +200,7 @@ class HappyPath(InstallBase):
             steps = ["the cause-specific step"]
         self.repos.clone_all = lambda home: (_ for _ in ()).throw(Dead("clone failed"))
         real = self.ssh.capture
-        self.ssh.capture = lambda remote: subprocess.CompletedProcess(remote, 0 if sudo_without_password else 1, "", "") if remote.startswith("sudo -n systemctl disable") else real(remote)
+        self.ssh.capture = lambda remote, timeout=None: subprocess.CompletedProcess(remote, 0 if sudo_without_password else 1, "", "") if remote.startswith("sudo -n systemctl disable") else real(remote)
         with mock.patch.object(sys.stdin, "isatty", return_value=tty):
             with self.assertRaises(install.SetupError) as e:
                 inst = self.installer(given={"transport.kind": "direct"})
@@ -486,6 +486,15 @@ class Failures(InstallBase):
         self.assertIn(f"rm -rf {REMOTE}", ssh.calls)
         self.assertEqual(self.verified, [])
 
+    def test_a_session_the_worker_stopped_answering_says_so_not_just_an_exit_code(self):
+        ssh = FakeSsh(rc=255)                                                  # ssh's own code: keep-alives got no reply (a firewall switched on mid-install, a cut link)
+        with self.assertRaises(SetupError) as e:
+            self.installer(ssh=ssh).run_all()
+        self.assertIn("connection to the worker was lost", e.exception.args[0])
+        self.assertIn("firewall", e.exception.why)
+        self.assertIn(("Exit code", "255"), e.exception.facts)
+        self.assertIn(f"rm -rf {REMOTE}", ssh.calls)
+
     def test_a_failed_server_run_stops_and_cleans_up(self):
         ssh = FakeSsh(rc=3)
         with self.assertRaises(SetupError) as e:
@@ -497,7 +506,7 @@ class Failures(InstallBase):
     def test_an_odd_working_folder_name_is_never_used_or_removed(self):
         ssh = FakeSsh()
         orig = ssh.capture
-        ssh.capture = lambda remote: subprocess.CompletedProcess(remote, 0, "/etc\n", "") if "mktemp" in remote else orig(remote)
+        ssh.capture = lambda remote, timeout=None: subprocess.CompletedProcess(remote, 0, "/etc\n", "") if "mktemp" in remote else orig(remote)
         with self.assertRaises(SetupError):
             self.installer(ssh=ssh).run_all()
         self.assertFalse([c for c in ssh.calls if c.startswith("rm -rf")])

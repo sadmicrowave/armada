@@ -34,6 +34,17 @@ class SshTests(unittest.TestCase):
         self.assertIn("ServerAliveInterval=10", a)
         self.assertIn("ServerAliveCountMax=6", a)
 
+    def test_a_captured_call_with_a_timeout_that_gets_no_answer_says_what_it_waited_for(self):
+        import subprocess as sp
+        from armada.client.repo import ClientError
+
+        def hang(argv, **kw):
+            self.assertEqual(kw["timeout"], 5)
+            raise sp.TimeoutExpired(argv, 5)
+        with self.assertRaises(ClientError) as e:
+            Ssh("h.example", "admin", run=hang, control_dir="/tmp/arm-test-ctl").capture("true", timeout=5)
+        self.assertIn("no answer from h.example in 5 seconds", e.exception.why)
+
     def test_the_control_socket_path_fits_a_unix_socket_even_with_macos_style_temp_folders(self):
         import tempfile
         long_tmp = "/var/folders/k7/nb4y713s0dx6nd0d_zvfcqt40000gp/T"

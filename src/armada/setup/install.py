@@ -397,7 +397,7 @@ class Installer:
         while proc.poll() is None:
             self._left_edge()                                  # ssh -t turns the terminal's newline handling off; what is printed here must still start at the left edge
             if not authed:
-                authed = self.ssh.capture(f"test -e {marker}").returncode == 0
+                authed = self.ssh.capture(f"test -e {marker}", timeout=60).returncode == 0
                 if not authed:
                     self._sleep(1)
                     continue
@@ -421,6 +421,8 @@ class Installer:
             raise refuse.error("install.deploy_keys.waiting", steps=[f"Add the queue key at https://github.com/{self.cfg.github.owner}/{self.cfg.github.queue_repo}/settings/keys (leave write access OFF).",
                               f"Add the results key at https://github.com/{self.cfg.github.owner}/{self.cfg.github.results_repo}/settings/keys (tick Allow write access).",
                               "The keys themselves were printed above. Then run arm-setup install again; it continues from here."])
+        if rc == 255:                                          # ssh's own code: no reply for ServerAliveInterval x ServerAliveCountMax (about a minute), or the link was cut
+            raise refuse.error("install.server.connection_lost", ("Exit code", str(rc)), host=host, target=self.ssh.target)
         if rc != 0:
             raise refuse.error("install.server.stopped", ("Exit code", str(rc)))
         self.note("server setup", "done")
