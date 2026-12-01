@@ -81,6 +81,25 @@ def locate(host, port, nets, *, scan, shown=None, recorded=None, threads=32, hin
     return match(rec, found), devices
 
 
+def record_keys(ip, port, keys, known_hosts=None):
+    """Write the already-proved host `keys` ({(type, key)}) into known_hosts under the new address `ip`, so the next `locate` (and ssh) knows it without a first connection.
+    A key already recorded for that address is not written twice. Best effort: returns how many lines were added, 0 on any problem (nothing here may fail a command that worked)."""
+    try:
+        f = Path(known_hosts) if known_hosts else Path.home() / ".ssh" / "known_hosts"
+        name = ip if int(port) == 22 else f"[{ip}]:{int(port)}"
+        have = {tuple(l.split()[1:3]) for l in (f.read_text().splitlines() if f.exists() else []) if l.split()[:1] == [name]}
+        new = [(t, k) for t, k in sorted(keys) if (t, k) not in have]
+        if not new:
+            return 0
+        f.parent.mkdir(parents=True, exist_ok=True)
+        text = f.read_text() if f.exists() else ""
+        with open(f, "a", encoding="utf-8") as fh:
+            fh.write(("" if not text or text.endswith("\n") else "\n") + "".join(f"{name} {t} {k}\n" for t, k in new))
+        return len(new)
+    except Exception:
+        return 0
+
+
 def save_address(path, new, old=None):
     """Write `new` as `server.host` in the worker's configuration file, keeping the previous value on the same line as a comment so it can be put back. Returns the previous value.
     Only the one line changes; everything else in the file stays as it was."""

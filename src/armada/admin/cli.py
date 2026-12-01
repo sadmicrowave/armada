@@ -577,6 +577,7 @@ def cmd_locate(ctx, a):
         emit("Nothing was changed", f"The address of {name} is still {host}.", tag="STOPPED", color=YELLOW, stream=sys.stdout)
         return 0
     was = rediscover.save_address(path, ip)
+    rediscover.record_keys(ip, port, recorded & rediscover.shown_keys(ip, port))   # the key was just proved: record it for the new address too
     note = []
     try:
         from ..client.repo import ClientRepos

@@ -163,3 +163,28 @@ class TheLadder(unittest.TestCase):
         self.assertEqual(rediscover.resolve_mdns(BOX, run=lambda argv, t=0: "box.lo" + "cal\t192.0.2.9\n"), "192.0.2.9")
         self.assertEqual(rediscover.resolve_mdns(BOX, run=lambda argv, t=0: "" if argv[0] == "avahi-resolve" else "Timestamp A/R Flags if Hostname Address TTL\n12:00 Add 2 4 box.lo" + "cal. 192.0.2.9 120\n"), "192.0.2.9")
         self.assertIsNone(rediscover.resolve_mdns("box.example", run=lambda *a: "x"))      # only .local names are asked of the multicast service
+
+
+class RecordingProvedKeys(unittest.TestCase):
+    """After `locate` saves a new address the proved key is written for it, so the next locate does not say "no recorded host key"."""
+
+    def test_the_keys_are_written_once_under_the_new_address_and_a_port_other_than_22_is_bracketed(self):
+        with tempfile.TemporaryDirectory() as d:
+            kh = Path(d) / "sub" / "known_hosts"
+            keys = {("ssh-ed25519", "AAAA-proved")}
+            self.assertEqual(rediscover.record_keys("192.0.2.32", 22, keys, known_hosts=kh), 1)
+            self.assertEqual(rediscover.record_keys("192.0.2.32", 22, keys, known_hosts=kh), 0)           # not written twice
+            self.assertEqual(rediscover.record_keys("192.0.2.32", 2222, keys, known_hosts=kh), 1)
+            self.assertEqual(kh.read_text().splitlines(), ["192.0.2.32 ssh-ed25519 AAAA-proved", "[192.0.2.32]:2222 ssh-ed25519 AAAA-proved"])
+
+    def test_an_existing_file_without_a_final_newline_is_kept_intact(self):
+        with tempfile.TemporaryDirectory() as d:
+            kh = Path(d) / "known_hosts"
+            kh.write_text("other.example ssh-ed25519 BBBB")
+            rediscover.record_keys("192.0.2.32", 22, {("ssh-ed25519", "AAAA")}, known_hosts=kh)
+            self.assertEqual(kh.read_text().splitlines(), ["other.example ssh-ed25519 BBBB", "192.0.2.32 ssh-ed25519 AAAA"])
+
+    def test_nothing_proved_or_an_unwritable_place_adds_nothing_and_never_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(rediscover.record_keys("192.0.2.32", 22, set(), known_hosts=Path(d) / "k"), 0)
+            self.assertEqual(rediscover.record_keys("192.0.2.32", 22, {("ssh-ed25519", "A")}, known_hosts=Path(d)), 0)       # a folder, not a file
