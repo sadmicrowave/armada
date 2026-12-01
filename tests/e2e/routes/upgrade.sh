@@ -8,6 +8,7 @@ export SRC=/opt/arm-rel
 . "$(dirname "$0")/../lib.sh"
 NEW=/opt/arm-src; OLD=/opt/arm-old
 UPD=/usr/local/sbin/arm-update
+timers_ok() { check "all four timers are active ($1)" bash -c "! systemctl is-active $NAME-fetch.timer $NAME-step.timer $NAME-canary.timer $NAME-registry-sync.timer | grep -qv '^active$'"; }       # every line must be "active" (sort -u | grep -x lets "inactive" through beside "active")
 git config --system url."$SRC".insteadOf https://releases.example.test/armada.git
 git_rel() { git -C $SRC -c user.name=e2e -c user.email=e2e@example.com "$@"; }
 
@@ -57,7 +58,7 @@ check "the person's configuration survived (edit kept, same file)" grep -q e2e-m
 check "the worker's state survived" test "$(cat /var/lib/$NAME/state/e2e-marker)" = kept
 check "the results the old release recorded are still there" bash -c "test $(rgit -C /var/lib/$NAME/results log --oneline 2>/dev/null | wc -l) -ge $RES_BEFORE"
 check "the step unit has no placeholder left and no limits (none were asked for)" bash -c "! grep -q '{{' /etc/systemd/system/$NAME-step.service && ! test -e /etc/systemd/system/$NAME-step.service.d/resources.conf"
-check "nothing failed and the loop is still running" bash -c "systemctl is-active $NAME-fetch.timer $NAME-step.timer | sort -u | grep -qx active && ! systemctl --failed --no-legend | grep -q $NAME"
+check "nothing failed and the loop is still running" bash -c "! systemctl is-active $NAME-fetch.timer $NAME-step.timer $NAME-registry-sync.timer | grep -qv '^active$' && ! systemctl --failed --no-legend | grep -q $NAME"
 check "a job goes through the loop after the upgrade" bash -c "as_admin arm-run submit sys-status --wait --timeout 240 >/tmp/e2e-job.out 2>&1"
 $UPD --rev $NEW_REV >/tmp/e2e-settle.out 2>&1          # the first install ran the OLD tool's code, so it may render a file (the sudoers rule) a little differently from the new code: one more run settles that, and that run is the new tool on its own release
 $UPD --rev $NEW_REV >/tmp/e2e-again.out 2>&1
@@ -96,5 +97,42 @@ check "the update with a broken sandbox failed (rc $rc)" test $rc -ne 0
 check "it said the sandbox check failed" grep -qi "sandbox" /tmp/e2e-bad.out
 check "the previous unit file was put back unchanged" test "$(sha256sum $UNIT | cut -d' ' -f1)" = "$GOOD_HASH"
 check "the broken revision was not recorded" bash -c "! grep -q ${BAD_REV:0:9} /etc/$NAME/installed-rev && grep -q ${NEW_REV:0:9} /etc/$NAME/installed-rev"
-check "the loop still runs and a job still goes through" bash -c "systemctl is-active $NAME-step.timer | grep -qx active && as_admin arm-run submit sys-status --wait --timeout 240 >/tmp/e2e-job-after.out 2>&1"
+check "the loop still runs and a job still goes through" bash -c "! systemctl is-active $NAME-fetch.timer $NAME-step.timer $NAME-registry-sync.timer | grep -qv '^active$' && as_admin arm-run submit sys-status --wait --timeout 240 >/tmp/e2e-job-after.out 2>&1"
+
+step "The client's own path: arm-admin apply installs a release by its tag, checks the worker with a real test job, and says how to go back when a release fails those checks"
+publish() {  # publish <message> [python put first in the worker's cli.py]: the current release plus one change becomes the newest commit of the release source
+  git_rel rm -rqf . >/dev/null; find $SRC -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+  cp -a $NEW/. $SRC/; echo "# $1" >> $SRC/src/armada/__init__.py
+  [ -z "${2:-}" ] || { echo "$2"; cat $SRC/src/armada/cli.py; } > /tmp/cli.new && cp /tmp/cli.new $SRC/src/armada/cli.py
+  git_rel add -A && git_rel commit -qm "$1"; chmod -R a+rX $SRC; git_rel rev-parse HEAD
+}
+python3 - <<PY                                                    # the administrator's own copy of the configuration names the release source too (the client asks it which commit exists)
+import re
+p = "$H/$ADMIN/.config/armada/armada.toml"
+t = open(p).read()
+t = re.sub(r'(?m)^source = .*\n', '', t)
+t = t.replace("[updates]", '[updates]\nsource = "https://releases.example.test/armada.git"', 1) if "[updates]" in t else t + '\n[updates]\nsource = "https://releases.example.test/armada.git"\n'
+open(p, "w").write(t)
+PY
+chown $ADMIN: $H/$ADMIN/.config/armada/armada.toml
+git config --system --add safe.directory $SRC/.git                  # the stand-in release source is a local folder owned by someone else, which git refuses for the administrator unless told
+NEXT_REV=$(publish "next release"); git_rel tag -f release-9.9.9 $NEXT_REV
+systemctl enable --now $NAME-canary.timer >/dev/null 2>&1      # this container has no kernel audit, so the install leaves the decoy-credential timer off; a worker with audit has it on, and arm-admin apply rightly asks for it
+timers_ok "just before arm-admin apply"
+as_admin arm-admin apply release-9.9.9 --yes >/tmp/e2e-apply.out 2>&1; rc=$?
+tail -14 /tmp/e2e-apply.out
+timers_ok "just after arm-admin apply"
+check "arm-admin apply installed the release named by its tag (rc $rc)" test $rc -eq 0
+check "it ran a real test job and the job came back" grep -q "a test job ran and came back" /tmp/e2e-apply.out
+check "the worker records the tagged release" bash -c "grep -q ${NEXT_REV:0:9} /etc/$NAME/installed-rev"
+BROKEN_REV=$(publish "a release whose worker cannot run" 'raise SystemExit("e2e: a broken release")')
+as_admin arm-admin apply $BROKEN_REV --yes >/tmp/e2e-apply-bad.out 2>&1; rc=$?
+tail -14 /tmp/e2e-apply-bad.out
+check "arm-admin apply reported the failed checks and did not succeed (rc $rc)" bash -c "test $rc -ne 0 && grep -q 'did not pass its checks' /tmp/e2e-apply-bad.out"
+BACK=$(grep -o "arm-admin apply ${NEXT_REV:0:9} --no-verify" /tmp/e2e-apply-bad.out | head -1)
+check "it printed the one command that puts the previous version back" test -n "$BACK"
+check "nothing was rolled back by itself (the person decides)" bash -c "grep -q ${BROKEN_REV:0:9} /etc/$NAME/installed-rev"
+as_admin $BACK --yes >/tmp/e2e-back.out 2>&1
+check "that command restored the previous version" bash -c "grep -q ${NEXT_REV:0:9} /etc/$NAME/installed-rev"
+check "and a job goes through again" bash -c "as_admin arm-run submit sys-status --wait --timeout 240 >/tmp/e2e-job-back.out 2>&1"
 finish
