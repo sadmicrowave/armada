@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401  (points HOME at a throwaway folder)
-from ct import packages  # noqa: E402
+from armada import packages  # noqa: E402
 
 
 def done(argv, rc=0, out="", err=""):
@@ -179,7 +179,7 @@ class Planning(unittest.TestCase):
         for needle in ("INSTALL REQUIRED", "software homect does not have", "THROWAWAY folder", "`homect-admin apply`", "NO network", "apt-get install"):
             self.assertIn(needle, text)
         self.assertEqual(p.plan_text(p.plan([])), "")
-        self.assertNotIn("claude-tenta", text)
+        self.assertNotIn("armada", text)
 
 
 class Preparing(unittest.TestCase):

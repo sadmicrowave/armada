@@ -8,26 +8,26 @@ import warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from ct import config, registry  # noqa: E402
-from ct.setup import winfiles, wintools  # noqa: E402
+from armada import config, registry  # noqa: E402
+from armada.setup import winfiles, wintools  # noqa: E402
 
 
 class Config(unittest.TestCase):
     def test_a_windows_configuration_validates_and_uses_forward_slash_folders_under_the_root(self):
-        text = winfiles.windows_config("claude-tenta", "192.0.2.10", "me")
-        for needle in ('code = "C:/ProgramData/claude-tenta/release"', 'state_root = "C:/ProgramData/claude-tenta/state"', 'config = "C:/ProgramData/claude-tenta/config"', 'kind = "direct"', 'worker_user' if False else 'host = "192.0.2.10"'):
+        text = winfiles.windows_config("armada", "192.0.2.10", "me")
+        for needle in ('code = "C:/ProgramData/armada/release"', 'state_root = "C:/ProgramData/armada/state"', 'config = "C:/ProgramData/armada/config"', 'kind = "direct"', 'worker_user' if False else 'host = "192.0.2.10"'):
             self.assertIn(needle, text)
         self.assertNotIn("\\", text.replace("\\n", ""))
 
     def test_it_round_trips_through_the_loader(self):
         import tempfile
         d = Path(tempfile.mkdtemp())
-        (d / "ct.toml").write_text(winfiles.windows_config("claude-tenta", "192.0.2.10", "me", ssh_port=2222))
-        c = config.load(d / "ct.toml")
-        self.assertEqual((c.server.ssh_port, c.path("queue_clone")), (2222, "C:/ProgramData/claude-tenta/state/queue"))
+        (d / "armada.toml").write_text(winfiles.windows_config("armada", "192.0.2.10", "me", ssh_port=2222))
+        c = config.load(d / "armada.toml")
+        self.assertEqual((c.server.ssh_port, c.path("queue_clone")), (2222, "C:/ProgramData/armada/state/queue"))
 
     def test_a_windows_worker_is_never_given_profile_approval(self):
-        self.assertNotIn("profile_approval", winfiles.windows_config("claude-tenta", "192.0.2.10", "me"))
+        self.assertNotIn("profile_approval", winfiles.windows_config("armada", "192.0.2.10", "me"))
 
     def test_the_newest_windows_release_loads_the_configuration_this_client_writes(self):
         """Known problem: a release-win tag that predates a setting refuses a config that has it ("transport.profile_approval is not a known setting") and the worker never starts.
@@ -43,8 +43,10 @@ class Config(unittest.TestCase):
         arch = subprocess.run(["git", "archive", tag, "src"], cwd=root, capture_output=True)
         self.assertEqual(arch.returncode, 0, arch.stderr)
         subprocess.run(["tar", "-x", "-C", str(d)], input=arch.stdout, check=True)
-        (d / "ct.toml").write_text(winfiles.windows_config("claude-tenta", "192.0.2.10", "me"))
-        r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from ct import config; config.load(sys.argv[2], env={'CT_CONFIG': ''})", str(d / "src"), str(d / "ct.toml")], capture_output=True, text=True)
+        if not (d / "src" / "armada").is_dir():
+            self.skipTest(f"{tag} predates the rename to armada (its package has the old name); this check runs again once a release-win tag is published from the renamed code")
+        (d / "armada.toml").write_text(winfiles.windows_config("armada", "192.0.2.10", "me"))
+        r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from armada import config; config.load(sys.argv[2], env={'ARM_CONFIG': ''})", str(d / "src"), str(d / "armada.toml")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, f"{tag} cannot load the worker configuration this client writes: {(r.stderr or r.stdout)[-600:]}")
 
     def test_the_workers_last_error_is_read_from_its_log(self):
@@ -56,13 +58,13 @@ class Config(unittest.TestCase):
 
     def test_a_bad_value_is_refused_before_anything_is_sent(self):
         with self.assertRaises(ValueError):
-            winfiles.windows_config("claude-tenta", "192.0.2.10", "me", root="C:/Program Files/x")
+            winfiles.windows_config("armada", "192.0.2.10", "me", root="C:/Program Files/x")
 
 
 class Pack(unittest.TestCase):
     def test_the_windows_pack_is_a_valid_registry_for_a_windows_worker(self):
         reg = registry.parse(winfiles.pack_text())
-        self.assertEqual(registry.validate(reg, "C:/ProgramData/claude-tenta/release/tools", platform="windows"), [])
+        self.assertEqual(registry.validate(reg, "C:/ProgramData/armada/release/tools", platform="windows"), [])
         self.assertEqual(sorted(reg["classes"]), ["win-echo", "win-status"])
 
     def test_every_class_names_its_program_by_full_path_allows_the_network_flag_a_windows_worker_needs_and_needs_no_approval(self):
@@ -82,7 +84,7 @@ class Pack(unittest.TestCase):
 class Script(unittest.TestCase):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        cfg, reg = winfiles.windows_config("claude-tenta", "192.0.2.10", "me"), winfiles.pack_text()
+        cfg, reg = winfiles.windows_config("armada", "192.0.2.10", "me"), winfiles.pack_text()
         s = winfiles.ensure_script(cfg, reg)
 
     def test_the_file_texts_travel_as_base64_and_come_out_exactly(self):

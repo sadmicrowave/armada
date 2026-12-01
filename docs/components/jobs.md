@@ -2,10 +2,10 @@
 
 ## In plain words
 
-A job is a small file that says "run this class of work with these inputs". You send it with `ct-run submit`. Within a minute the worker
+A job is a small file that says "run this class of work with these inputs". You send it with `arm-run submit`. Within a minute the worker
 notices it, checks it against its list of allowed classes, and does one of three things: **refuses** it (with a plain reason), **holds** it for your
 approval, or **queues** it. Queued jobs start when the machine has room: not too many at once, not too busy, not too hot. When a job finishes, its
-output is checked, trimmed to what the class says may leave, and published for you to read with `ct-run result`.
+output is checked, trimmed to what the class says may leave, and published for you to read with `arm-run result`.
 
 Some classes run on their own (`auto`). Others always wait for you (`approve`): you read exactly what would run, then approve it. A job you are
 testing for the first time (a *profile run*) always waits.
@@ -22,9 +22,8 @@ JSON at `jobs/<id>.json` on the queue repository's `jobs` branch.
 | `class` | a class in the installed registry |
 | `params` | the class's declared parameters, each checked against its type (`enum`, `int [lo, hi]` or `regex`, fully anchored); unknown or missing ones are refused |
 | `created` | ISO timestamp with a time zone; a job older than 24 hours, or more than 5 minutes in the future, is refused (replay protection) |
-| `files` | optional small text files for classes with `accepts_files`; plain relative names (no dot-names for a Claude class, so a job cannot plant a settings file), bounded count and size |
+| `files` | optional small text files for classes with `accepts_files`; plain relative names (no dot-names so a job cannot plant a settings file), bounded count and size |
 | `manifest`, `snapshot`, `blobs` | instead of `files`, for a worker that publishes `cache`: the folder as `{path: {sha256, size, mode}}`, the SHA-256 of that list, and only the files the worker lacks as `{sha256: text}` (see "Repeat runs") |
-| `prompt` | for `claude` classes only, 1 to 8000 characters |
 | `argv`, `what`, `expect`, `est_*`, `packages`, `flags` | for a profile run: exactly one command as an argument list, what it does and what is expected, and honest estimates |
 
 Commands are **argument lists built from the class's template**; there is no shell and no string interpolation.
@@ -39,7 +38,7 @@ Commands are **argument lists built from the class's template**; there is no she
 
 ### Smart sleep
 
-A worker with nothing to do stops asking GitHub every pass. The timers still fire every `schedule.fetch_s` seconds (a pass that skips costs almost nothing), but once nothing has been queued, running or waiting (for approval, say) for `schedule.idle_after_min` minutes (default 10), the fetch pass only really runs every `schedule.idle_fetch_s` seconds (default 90). After `schedule.sleep_after_min` minutes with nothing to do (default 120) it goes into **sleep mode**: the fetch pass only really runs every `schedule.sleep_fetch_s` seconds (default 300, five minutes; `0` means no sleep mode). Any work ends the idleness at once and the normal pace returns: a queued, running or waiting job, a lockdown (so a signed unlock is seen quickly), or a new job found by one of the slow checks. The cost is that a job sent to an idle worker waits at most `idle_fetch_s` seconds before it is noticed; a job sent to a sleeping worker waits at most `sleep_fetch_s`, and then the worker is active again (every `schedule.fetch_s`, default 5 s). `idle_fetch_s = 0` turns smart sleep off, sleep mode included. `ct-admin wake` ends idle or sleep at once without waiting. `status` says whether a worker is active, idle or asleep and how often it is asking.
+A worker with nothing to do stops asking GitHub every pass. The timers still fire every `schedule.fetch_s` seconds (a pass that skips costs almost nothing), but once nothing has been queued, running or waiting (for approval, say) for `schedule.idle_after_min` minutes (default 10), the fetch pass only really runs every `schedule.idle_fetch_s` seconds (default 90). After `schedule.sleep_after_min` minutes with nothing to do (default 120) it goes into **sleep mode**: the fetch pass only really runs every `schedule.sleep_fetch_s` seconds (default 300, five minutes; `0` means no sleep mode). Any work ends the idleness at once and the normal pace returns: a queued, running or waiting job, a lockdown (so a signed unlock is seen quickly), or a new job found by one of the slow checks. The cost is that a job sent to an idle worker waits at most `idle_fetch_s` seconds before it is noticed; a job sent to a sleeping worker waits at most `sleep_fetch_s`, and then the worker is active again (every `schedule.fetch_s`, default 5 s). `idle_fetch_s = 0` turns smart sleep off, sleep mode included. `arm-admin wake` ends idle or sleep at once without waiting. `status` says whether a worker is active, idle or asleep and how often it is asking.
 
 ### Status values
 
@@ -54,9 +53,9 @@ A worker with nothing to do stops asking GitHub every pass. The timers still fir
 
 ### Approval
 
-`tier: approve` classes, profile runs, and any class a policy rule says needs approval wait. `ct-admin approve` shows the job, computes the SHA-256 of the
-job file it showed you, and sends `approve <id> --sha256 <digest>`. The worker approves only if its own snapshot has that digest. `ct-admin review` records
-what you saw, so `ct-admin approve --all` can approve several jobs at once, but only those that are unchanged since you viewed them.
+`tier: approve` classes, profile runs, and any class a policy rule says needs approval wait. `arm-admin approve` shows the job, computes the SHA-256 of the
+job file it showed you, and sends `approve <id> --sha256 <digest>`. The worker approves only if its own snapshot has that digest. `arm-admin review` records
+what you saw, so `arm-admin approve --all` can approve several jobs at once, but only those that are unchanged since you viewed them.
 
 ### Execution limits
 
@@ -67,7 +66,7 @@ Every job runs inside a **jail** ([security](security.md)): its own process tree
 ### What is published
 
 Only the fields the class declares (`output_keys`), capped in length; for a failed command only its error lines, never stack traces. The full output of a
-failed command stays on the worker (mode 0600, 30 days) and is read with `ct-admin output <job>`. Before anything is published it is scanned by the guard
+failed command stays on the worker (mode 0600, 30 days) and is read with `arm-admin output <job>`. Before anything is published it is scanned by the guard
 ([security](security.md)).
 
 ### Packages
@@ -79,40 +78,40 @@ into an environment with install scripts disabled, and never put on the search p
 It is built unprivileged on the first run, reused after, and stamped on every use. It is **removed when not used for `packages.keep_days` days** (default 30; exactly that many is kept), and
 **rebuilt on the next run**: the result then says "the packages for this class were rebuilt (unused for N days); this run took X s longer". The rebuild has its own limit (15 minutes) and is not charged to the job's
 time limit. An environment a job is using is never removed (each job holds a lock; the cleanup pass skips it and says so in the worker's log). Under disk pressure (free space below the reserve) the least recently
-used environments go first, then the file cache. A profile run builds the same environment, so an adopted class starts warm. apt packages are still installed for real, as root, when the registry is applied; what tenta
+used environments go first, then the file cache. A profile run builds the same environment, so an adopted class starts warm. apt packages are still installed for real, as root, when the registry is applied; what armada
 installed is written to `<state>/apt-manifest.json` (a package that was already on the machine is never listed). Apt packages left by classes that no longer exist are **reported** in the worker's log and
-`ct-admin workers` (name and size, with the command to remove them); this release never removes them. An older worker keeps its 7-day per-job folders and its root-installed npm and pip packages.
+`arm-admin workers` (name and size, with the command to remove them); this release never removes them. An older worker keeps its 7-day per-job folders and its root-installed npm and pip packages.
 
 ## Repeat runs: only what changed is sent
 
-A worker that keeps files by hash (its `registry.json` says `cache: {version: 1, epoch}`) takes a folder as a **manifest**: every file's relative path, SHA-256, size and mode (`644` or `755`), and the **snapshot id**, the SHA-256 of the sorted list. `ct-run submit` sends the manifest of the whole folder and, in `blobs`, only the files it does not believe the worker holds. The first run sends everything; an unchanged re-run sends the list only; one changed file sends one file; a deleted or renamed file sends nothing (the worker already holds the content). The card says which: `Sent` and `Already on the worker`. Direct and GitHub work the same way: neither needs a question and an answer.
+A worker that keeps files by hash (its `registry.json` says `cache: {version: 1, epoch}`) takes a folder as a **manifest**: every file's relative path, SHA-256, size and mode (`644` or `755`), and the **snapshot id**, the SHA-256 of the sorted list. `arm-run submit` sends the manifest of the whole folder and, in `blobs`, only the files it does not believe the worker holds. The first run sends everything; an unchanged re-run sends the list only; one changed file sends one file; a deleted or renamed file sends nothing (the worker already holds the content). The card says which: `Sent` and `Already on the worker`. Direct and GitHub work the same way: neither needs a question and an answer.
 
 - **Text only.** A file must be valid UTF-8 (read and written byte for byte: a CRLF file stays CRLF). A binary file is reported as `files.not_text` and stops the job unless `--send-incomplete`; the job is JSON text, and `returns: patch` is text-only too.
 - **The worker's cache** is `<state>/filecache/` (0700, its own account), a store of file contents by SHA-256, least recently used first, within `cache.max_mb` (unset: the smaller of 2048 MB and a quarter of the free disk). The worker computes every hash itself; a file sent under another hash refuses the job (`files.cache.hash_mismatch`), and every read is checked again. A job gets **copies** in its own folder and can never change the cache. A file a waiting job needs is never evicted; below the disk reserve everything else goes.
 - **Limits.** One job still carries at most what `limits.files` allows for what it sends (the per-file size, and the delta). A whole folder has its own caps, `limits.files.snapshot_count` (5000) and `snapshot_total_kb` (50000). A folder over them is sent the old way.
-- **A reset worker.** This computer keeps, per worker, a list of hashes it sent (never content). A new `epoch` from the worker empties it, so everything is sent at once. If the guess was wrong anyway, the worker leaves the job as `needs-files` and says how many files it lacks; `ct-run submit` (while it waits), `ct-run result` and `ct-run jobs` send exactly those, and the job runs with no new approval (the approved job file pins every file by hash). If a file changed on this computer since, the job is refused with `files.cache.source_changed` and the command to send it again; `--resend-all` sends every file whatever the guess.
+- **A reset worker.** This computer keeps, per worker, a list of hashes it sent (never content). A new `epoch` from the worker empties it, so everything is sent at once. If the guess was wrong anyway, the worker leaves the job as `needs-files` and says how many files it lacks; `arm-run submit` (while it waits), `arm-run result` and `arm-run jobs` send exactly those, and the job runs with no new approval (the approved job file pins every file by hash). If a file changed on this computer since, the job is refused with `files.cache.source_changed` and the command to send it again; `--resend-all` sends every file whatever the guess.
 - **Never a silent wrong result.** A file that is missing or damaged when the job starts is `files.cache.damaged`: the job does not run.
-- **Updating.** A worker older than this release publishes no `cache`, and gets the whole set as before. Update it with `ct-admin apply`.
+- **Updating.** A worker older than this release publishes no `cache`, and gets the whole set as before. Update it with `arm-admin apply`.
 
 ### Known problems
 
 | Problem | What you see | What to run |
 | ------- | ------------ | ----------- |
-| The worker was reset or cleared old files | status `needs-files`; the missing files are sent | `ct-run result JOB` |
-| A file changed after the job was sent | `files.cache.source_changed` | the same `ct-run submit` with `--resend-all` |
-| A file kept on the worker was damaged | `files.cache.damaged`, job not run | the same `ct-run submit` with `--resend-all` |
-| An older worker | the whole set is sent each time | `ct-admin apply` |
+| The worker was reset or cleared old files | status `needs-files`; the missing files are sent | `arm-run result JOB` |
+| A file changed after the job was sent | `files.cache.source_changed` | the same `arm-run submit` with `--resend-all` |
+| A file kept on the worker was damaged | `files.cache.damaged`, job not run | the same `arm-run submit` with `--resend-all` |
+| An older worker | the whole set is sent each time | `arm-admin apply` |
 | Packages removed after a long idle time and the worker is offline | status `needs-environment`, `env.rebuild.failed` with the tool's own error; the job did not run | send the job again once the worker reaches the package servers |
 | A rebuild ran out of its own time (15 min) | `env.rebuild.timeout`; the job did not start | send it again |
 | Not enough free disk to rebuild | `env.rebuild.no_space` with the sizes | free disk on the worker, or lower `packages.keep_days` |
 | Binary files in the folder | `files.not_text` | leave them out with `--exclude` |
-| A worker cannot be asked in the review (unreachable, silent, locked, older release) | the card "Workers that cannot be asked now" names it with the reason | fix it (`ct-admin apply --worker NAME` for an old release), then `ct-run offload review` again |
-| The review's test run does not fit, runs out of time, is not approved, or no result arrives in time | the closing card names the worker with the tool's own reason or the command to read it later | `ct-run result JOB --wait`, or `ct-run offload profile` again with a longer `--timeout-s` |
+| A worker cannot be asked in the review (unreachable, silent, locked, older release) | the card "Workers that cannot be asked now" names it with the reason | fix it (`arm-admin apply --worker NAME` for an old release), then `arm-run offload review` again |
+| The review's test run does not fit, runs out of time, is not approved, or no result arrives in time | the closing card names the worker with the tool's own reason or the command to read it later | `arm-run result JOB --wait`, or `arm-run offload profile` again with a longer `--timeout-s` |
 | The remembered review answers file is damaged | the note `review.answers.unreadable`; the answers start again | none |
 
 ## Files a class was profiled with
 
-When a profiling run is sent with `--dir`, `--include`, `--exclude` or `--file`, the packaging (folder, patterns, files, relative to where the command was typed) is kept on this computer. `ct-admin adopt` writes it into the proposed class as a `submit:` section (`dir`, `include`, `exclude`, `files`). The worker never acts on it; it only publishes it. `ct-run submit CLASS` then packages the same files when no `--dir`, `--file`, `--include` or `--exclude` is given. Anything typed wins, `--no-pack` sends none, and a recipe with an absolute folder or `..` (also in an `exclude` pattern) is refused (`pack.recipe.unsafe`). A folder outside the one you were in is not saved, and the profile output says so. The command and its working directory are the class's own `run:` and the root of the sent folder (the worker runs the command at the root of what was sent, so `dir` is the working directory); the environment is the class's `packages:`.
+When a profiling run is sent with `--dir`, `--include`, `--exclude` or `--file`, the packaging (folder, patterns, files, relative to where the command was typed) is kept on this computer. `arm-admin adopt` writes it into the proposed class as a `submit:` section (`dir`, `include`, `exclude`, `files`). The worker never acts on it; it only publishes it. `arm-run submit CLASS` then packages the same files when no `--dir`, `--file`, `--include` or `--exclude` is given. Anything typed wins, `--no-pack` sends none, and a recipe with an absolute folder or `..` (also in an `exclude` pattern) is refused (`pack.recipe.unsafe`). A folder outside the one you were in is not saved, and the profile output says so. The command and its working directory are the class's own `run:` and the root of the sent folder (the worker runs the command at the root of what was sent, so `dir` is the working directory); the environment is the class's `packages:`.
 
 A worker older than this release does not know `exclude` and refuses a registry that carries it (`submit may only set dir, include, files`): update the worker first, then adopt.
 
@@ -126,15 +125,15 @@ A worker older than this release does not know `exclude` and refuses a registry 
 
 ### What this folder seems to need (environment markers)
 
-`ct-run offload profile --dir D` reads the top of the folder (read-only, on your computer, links and files over 1 MB not followed) and **proposes**: `requirements*.txt`, `pyproject.toml`, `setup.cfg` (`apt:python3`, `apt:python3-pip` and the `pip:` pins), `package.json` with `package-lock.json` (`apt:nodejs`, `apt:npm` and the `npm:` pins taken from the lock file), `Makefile` (`apt:make`, and what its first target calls, shown for you to check). `Cargo.toml` and `go.mod` are reported as not installable on a worker yet; nothing is invented for them. A dependency without an exact pin is listed as "needs a pin", never guessed. **Nothing is installed by a proposal:** you add the pinned packages to the run with `--use-detected-packages` (the card prints the exact command), the profiling run still needs your approval, and adopting the class asks once as before. More than 8 packages is reported, never cut short (`packages.markers.too_many`).
+`arm-run offload profile --dir D` reads the top of the folder (read-only, on your computer, links and files over 1 MB not followed) and **proposes**: `requirements*.txt`, `pyproject.toml`, `setup.cfg` (`apt:python3`, `apt:python3-pip` and the `pip:` pins), `package.json` with `package-lock.json` (`apt:nodejs`, `apt:npm` and the `npm:` pins taken from the lock file), `Makefile` (`apt:make`, and what its first target calls, shown for you to check). `Cargo.toml` and `go.mod` are reported as not installable on a worker yet; nothing is invented for them. A dependency without an exact pin is listed as "needs a pin", never guessed. **Nothing is installed by a proposal:** you add the pinned packages to the run with `--use-detected-packages` (the card prints the exact command), the profiling run still needs your approval, and adopting the class asks once as before. More than 8 packages is reported, never cut short (`packages.markers.too_many`).
 
 ### Full output
 
-A failed command's result says how much was cut and the one command that reads the rest: `only the error lines were sent; the full output is on WORKER: read it there with ct-admin output JOB`. Keeping the output of a job that succeeded is not built yet (backlog).
+A failed command's result says how much was cut and the one command that reads the rest: `only the error lines were sent; the full output is on WORKER: read it there with arm-admin output JOB`. Keeping the output of a job that succeeded is not built yet (backlog).
 
 ## Adopting a profile result automatically
 
-At a terminal, `ct-run result` of a profile run whose verdict is `fits` adopts it right away: it runs `ct-admin adopt JOB --tier T --yes` on this computer, so the class is added to the registry and installed with **your own approval key**. A light or medium class is adopted with tier `auto` (it runs as soon as it is submitted); a heavy one is adopted with tier `approve` (it waits for your OK each time it runs). Each result is offered once, whatever came of it, and never in a pipe or script. Switch it off with `offload.auto_adopt = false` (`ct-setup install --set offload.auto_adopt=false`); then `ct-admin adopt` is yours to run. The tighter conditions (who or what may trigger it) belong to the AI layer and are on the backlog.
+At a terminal, `arm-run result` of a profile run whose verdict is `fits` adopts it right away: it runs `arm-admin adopt JOB --tier T --yes` on this computer, so the class is added to the registry and installed with **your own approval key**. A light or medium class is adopted with tier `auto` (it runs as soon as it is submitted); a heavy one is adopted with tier `approve` (it waits for your OK each time it runs). Each result is offered once, whatever came of it, and never in a pipe or script. Switch it off with `offload.auto_adopt = false` (`arm-setup install --set offload.auto_adopt=false`); then `arm-admin adopt` is yours to run. The tighter conditions (who or what may trigger it) belong to the AI layer and are on the backlog.
 
 ## How long a profile run may take
 
@@ -145,5 +144,5 @@ A profile run's time limit is not a fixed number. It is **your estimate x this w
 - **The owner's ceiling** (`max_timeout_s` of `profile-run`) applies only on a computer whose purpose is `shared`. A dedicated computer is limited by memory and heat, not by a fixed time.
 - **A run that only ran out of time** is reported as `needs-longer`, not `does-not-fit`, so it is never recorded as an exclusion. The result shows the next limit (double, up to a shared computer's ceiling) and the exact command to send it again.
 
-`ct-admin workers` and the worker's own `status` show the line, for example `estimate x 1.59 x 3; no ceiling; from install, 4 of 4 steps + 2 profile runs`. The worker also publishes it as `profile_time` in `registry.json`, which `ct-run offload profile` checks a `--timeout-s` against before sending.
+`arm-admin workers` and the worker's own `status` show the line, for example `estimate x 1.59 x 3; no ceiling; from install, 4 of 4 steps + 2 profile runs`. The worker also publishes it as `profile_time` in `registry.json`, which `arm-run offload profile` checks a `--timeout-s` against before sending.
 

@@ -1,5 +1,5 @@
-"""The usage-history hint (slice 8 of theme/offload-value): after a ct-run job command, one rate-limited line when the command log (recorded and imported) holds commands with an offload
-reason, pointing at `ct-run offload review`. Same rules as the recommend hint: default on, an off switch, never fails the command; plus the review's remembered answers silence it."""
+"""The usage-history hint (slice 8 of theme/offload-value): after an arm-run job command, one rate-limited line when the command log (recorded and imported) holds commands with an offload
+reason, pointing at `arm-run offload review`. Same rules as the recommend hint: default on, an off switch, never fails the command; plus the review's remembered answers silence it."""
 import contextlib
 import io
 import json
@@ -12,13 +12,13 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401  (points HOME at a throwaway folder)
-from ct import config, ui  # noqa: E402
-from ct.client import cli, cmdlog, here, histhint, recommend, review_flow  # noqa: E402
+from armada import config, ui  # noqa: E402
+from armada.client import cli, cmdlog, here, histhint, recommend, review_flow  # noqa: E402
 
 NOW = 1_800_000_000
 DAY = 86400
 IDLE = lambda: {"load": 0.1, "cores": 4, "ratio": 0.03}
-OWN = ("ct-run", "homect")
+OWN = ("arm-run", "homect")
 
 
 def rec(cmd, secs, days_ago=2, n=0, **extra):
@@ -138,7 +138,7 @@ class Shown(unittest.TestCase):
             write_log(d, suite() + filler())
             out = self.run_hint(d)
             self.assertIn("offload reason", out)
-            self.assertIn("ct-run offload review", out)
+            self.assertIn("arm-run offload review", out)
             self.assertIn("offload.history_hint = false", out)
             self.assertNotIn("pays", out)
             self.assertEqual(self.run_hint(d), "")

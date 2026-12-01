@@ -9,9 +9,9 @@ from pathlib import Path
 
 import support  # noqa: F401  (points HOME at a throwaway folder)
 
-from ct import registry, results
-from ct.client import markers, offload as off, submit
-from ct.client.repo import ClientError
+from armada import registry, results
+from armada.client import markers, offload as off, submit
+from armada.client.repo import ClientError
 
 LIMITS = {"max_count": 200, "max_file_kb": 500, "max_total_kb": 2000, "max_batches": 10}
 
@@ -197,8 +197,8 @@ class Recipe(unittest.TestCase):
 
 class FullOutputLine(unittest.TestCase):
     def test_a_shortened_result_says_the_one_command_that_fetches_the_rest(self):
-        note = results.kept_output_note("tenta", "job-abc123")
-        self.assertIn("ct-admin output job-abc123", note)
+        note = results.kept_output_note("armada", "job-abc123")
+        self.assertIn("arm-admin output job-abc123", note)
         self.assertIn("only the error lines were sent", note)
 
 

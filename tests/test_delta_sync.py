@@ -14,8 +14,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402
-from ct import filecache, jobs, refusals, snapshot  # noqa: E402
-from ct.client import delta, submit  # noqa: E402
+from armada import filecache, jobs, refusals, snapshot  # noqa: E402
+from armada.client import delta, submit  # noqa: E402
 
 FILES = {"in.txt": "alpha\n", "sub/b.txt": "beta\n", "c.txt": "gamma\r\nline two\r\n"}
 
@@ -268,7 +268,7 @@ class WorkerSide(support.Base):
         self.send("job-0001", FILES)
         self.run_all()
         self.settings.disk_reserve = True
-        with mock.patch("ct.plat.disk_free_gb", return_value=0.5), mock.patch.object(self.w, "disk_reserve_gb", return_value=2.0):
+        with mock.patch("armada.plat.disk_free_gb", return_value=0.5), mock.patch.object(self.w, "disk_reserve_gb", return_value=2.0):
             self.w.prune_cache()
         self.assertEqual(self.w.cache.total_bytes(), 0)
 

@@ -1,4 +1,4 @@
-"""Setting a Windows computer up as a worker (src/ct/setup/winsetup.py). The steps on the Windows computer are the modules' own (each tested with its own file); here the order, what is written on THIS computer, the failure
+"""Setting a Windows computer up as a worker (src/armada/setup/winsetup.py). The steps on the Windows computer are the modules' own (each tested with its own file); here the order, what is written on THIS computer, the failure
 messages and the first job are tested, with a runner that answers each step's script by what it contains."""
 import json
 import sys
@@ -8,11 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import support  # noqa: F401
-from ct.setup import winsetup, wintools
-from ct.setup.server import SetupError
+from armada.setup import winsetup, wintools
+from armada.setup.server import SetupError
 
 TOOLS = {"git": "git version 2.56.1.windows.1", "python": "Python 3.13.17", "changed": False}
-ANSWERS = [("requirements.txt", TOOLS), ("claude-tenta worker (standard account)", {"user": "ctworker", "changed": True}), ("robocopy", {"commit": "a" * 40, "changed": True}), ("claude-tenta mailbox account", {"user": "claude-tenta-mail", "changed": True}),
+ANSWERS = [("requirements.txt", TOOLS), ("armada worker (standard account)", {"user": "armworker", "changed": True}), ("robocopy", {"commit": "a" * 40, "changed": True}), ("armada mailbox account", {"user": "armada-mail", "changed": True}),
            ("$cfgB64", {"changed": True}), ("config check", {"ok": True}), ("started = $true", {"started": True}), ("Register-ScheduledTask -TaskName $tn -Action $action -Trigger", {"changed": True})]
 
 
@@ -67,7 +67,7 @@ class Whole(Fixture):
         self.assertEqual([r[0] for r in report], ["your configuration", "mailbox key", "tools", "accounts and folders", "release", "mailbox", "worker files", "configuration check", "worker task", "your copies of the mailbox", "first job"])
         self.assertTrue(all(r[1] != "failed" for r in report))
         order = [next(m for m, _ in ANSWERS if m in t) for t in self.sent]
-        self.assertEqual(order, ["requirements.txt", "claude-tenta worker (standard account)", "robocopy", "claude-tenta mailbox account", "$cfgB64", "config check", "Register-ScheduledTask -TaskName $tn -Action $action -Trigger", "started = $true"])
+        self.assertEqual(order, ["requirements.txt", "armada worker (standard account)", "robocopy", "armada mailbox account", "$cfgB64", "config check", "Register-ScheduledTask -TaskName $tn -Action $action -Trigger", "started = $true"])
 
     def test_the_computers_own_configuration_is_written_once_with_its_client_folder_and_kept_after(self):
         inst = self.installer()
@@ -91,7 +91,7 @@ class Whole(Fixture):
         self.assertNotIn("mailbox\n", sent)                                                  # and neither is the key's comment
         self.assertNotIn(before.splitlines()[1], sent)                                        # the private half never leaves this computer
 
-    def test_the_first_job_is_the_packs_test_job_pushed_to_the_jobs_branch_like_ct_run_does(self):
+    def test_the_first_job_is_the_packs_test_job_pushed_to_the_jobs_branch_like_arm_run_does(self):
         self.installer().run_all()
         (branch, files, msg), = self.repos.pushed
         self.assertEqual(branch, "jobs")
@@ -141,7 +141,7 @@ class Reach(Fixture):
 
 class Failures(Fixture):
     def test_each_step_that_fails_stops_with_the_real_text_and_says_to_run_it_again(self):
-        for marker in ("requirements.txt", "claude-tenta worker (standard account)", "robocopy", "claude-tenta mailbox account", "$cfgB64"):
+        for marker in ("requirements.txt", "armada worker (standard account)", "robocopy", "armada mailbox account", "$cfgB64"):
             with self.assertRaises(SetupError, msg=marker) as e:
                 self.installer(fail_on=marker).run_all()
             self.assertIn("the real words", e.exception.why)

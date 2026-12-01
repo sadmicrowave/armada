@@ -11,12 +11,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401  (points HOME at a throwaway folder)
-from ct import runner  # noqa: E402
-from ct.util import SAFE_PATH  # noqa: E402
+from armada import runner  # noqa: E402
+from armada.util import SAFE_PATH  # noqa: E402
 
 PY = sys.executable
 NO_NETNS, NETNS = False, ["--user", "--net"]          # flag lists for the legacy isolate() function
-from ct import jail as jail_mod  # noqa: E402
+from armada import jail as jail_mod  # noqa: E402
 
 
 class FakeSensors:
@@ -64,9 +64,8 @@ class Isolation(unittest.TestCase):
 
     def test_class_network_defaults(self):
         self.assertFalse(runner.class_network({}))
-        self.assertTrue(runner.class_network({"kind": "claude"}))
         self.assertTrue(runner.class_network({"network": True}))
-        self.assertFalse(runner.class_network({"kind": "claude", "network": False}))
+        self.assertFalse(runner.class_network({"network": False}))
 
     def test_a_real_namespace_has_only_loopback_when_this_machine_can_build_one(self):
         flags = runner.netns_flags(refresh=True)
@@ -78,32 +77,22 @@ class Isolation(unittest.TestCase):
 
 
 class Environment(unittest.TestCase):
-    def test_path_is_system_dirs_only_and_claude_gets_local_bin_last(self):
+    def test_path_is_system_dirs_only(self):
         self.assertEqual(runner.build_env("/h")["PATH"], SAFE_PATH)
-        self.assertEqual(runner.build_env("/h", claude=True)["PATH"], SAFE_PATH + ":/h/.local/bin")
 
     def test_a_class_tool_folder_goes_in_front_and_cannot_replace_the_path(self):
         env = runner.build_env("/h", extra_env={"PATH": "/opt/t/bin", "PYTHONPATH": "/opt/t/pip"})
         self.assertEqual((env["PATH"], env["PYTHONPATH"]), ("/opt/t/bin:" + SAFE_PATH, "/opt/t/pip"))
         self.assertEqual(runner.build_env("/h", extra_env={"HOME": "/evil"})["HOME"], "/evil")        # a class may set its own variables
 
-    def test_the_subscription_token_goes_to_claude_jobs_only(self):
-        self.assertEqual(runner.build_env("/h", claude=True, oauth_token="t")["CLAUDE_CODE_OAUTH_TOKEN"], "t")
-        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", runner.build_env("/h", claude=False, oauth_token="t"))
-
-    def test_the_api_key_goes_to_claude_jobs_only(self):
-        self.assertEqual(runner.build_env("/h", claude=True, api_key="k")["ANTHROPIC_API_KEY"], "k")
-        self.assertNotIn("ANTHROPIC_API_KEY", runner.build_env("/h", claude=False, api_key="k"))
-        self.assertNotIn("ANTHROPIC_API_KEY", runner.build_env("/h", claude=True))
-
     def test_a_job_sees_nothing_of_the_workers_environment(self):
-        os.environ["CT_TEST_SECRET"] = "leak"
+        os.environ["ARM_TEST_SECRET"] = "leak"
         try:
             (status, rc, out, *_), _ = run("import os, json; print(json.dumps(dict(os.environ)))", extra_env={"X": "1"})
         finally:
-            del os.environ["CT_TEST_SECRET"]
+            del os.environ["ARM_TEST_SECRET"]
         env = json.loads(out)
-        self.assertNotIn("CT_TEST_SECRET", env)
+        self.assertNotIn("ARM_TEST_SECRET", env)
         self.assertEqual(env["PATH"], SAFE_PATH)
         self.assertEqual(env["X"], "1")
 
@@ -178,16 +167,6 @@ class Running(unittest.TestCase):
         marker.write_text(json.dumps({"job": "j"}))
         run("print(1)", marker=marker)
         self.assertEqual(set(json.loads(marker.read_text())), {"job", "child_pgid"})
-
-    def test_claude_output_is_the_result_field(self):
-        doc = json.dumps({"result": "the answer", "other": 1})
-        (status, _, out, *_), _ = run(f"print({doc!r})", claude=True)
-        self.assertEqual((status, out), ("ok", "the answer"))
-        (status, _, out, *_), _ = run("print('not json')", claude=True)
-        self.assertEqual(out.strip(), "not json")
-        (status, _, out, *_), _ = run(f"print({doc!r}); raise SystemExit(1)", claude=True)
-        self.assertEqual(status, "error")
-        self.assertIn("the answer", out)                                       # a failed claude job returns its raw stdout
 
     def test_the_timeout_is_capped(self):
         # a job cannot ask for more than MAX_TIMEOUT, a one-day watchdog: the real limits come from the class and, for a profile run, from the person's estimate

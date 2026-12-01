@@ -1,5 +1,5 @@
 """The offload review summary (slice 6 of theme/offload-value): what the person's own command log says a worker could take, ranked by the ladder.
-`CommandLog.review` is pure (every number it reads is passed in: time, load, settings); `ct-run offload review` and the end of `ct-setup install` print it."""
+`CommandLog.review` is pure (every number it reads is passed in: time, load, settings); `arm-run offload review` and the end of `arm-setup install` print it."""
 import io
 import json
 import os
@@ -13,15 +13,15 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401  (points HOME at a throwaway folder)
-from ct import config, refusals  # noqa: E402
-from ct.client import cli, cmdlog  # noqa: E402
-from ct.client.repo import ClientRepos  # noqa: E402
-from ct.setup import cli as setup_cli  # noqa: E402
+from armada import config, refusals  # noqa: E402
+from armada.client import cli, cmdlog  # noqa: E402
+from armada.client.repo import ClientRepos  # noqa: E402
+from armada.setup import cli as setup_cli  # noqa: E402
 
 NOW = 1_800_000_000
 DAY = 86400
 IDLE = lambda: {"load": 0.1, "cores": 4, "ratio": 0.03}      # a computer that is not busy: output never depends on the machine running the tests
-OWN = ("ct-run", "homect")
+OWN = ("arm-run", "homect")
 
 
 def rec(cmd, secs, days_ago, n=0):
@@ -117,7 +117,7 @@ class Screens(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp())
         self.ctx = cli.Context(ClientRepos(self.home / "q", self.home / "r", "x", "y"), product="homect", own_tools=OWN, home=self.home, host_load=IDLE, clock=lambda: NOW)
         self.cfg = type("C", (), {"paths": type("P", (), {"client_home": str(self.home)})()})()
-        self.env = mock.patch.dict(os.environ, {"CT_COLOR": "never"})
+        self.env = mock.patch.dict(os.environ, {"ARM_COLOR": "never"})
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -219,7 +219,7 @@ class Screens(unittest.TestCase):
         self.assertIn("Permission denied", tty2.getvalue())
 
     def test_the_install_finish_card_calls_it_but_a_preview_and_a_failure_do_not(self):
-        with mock.patch("ct.client.cli.after_install_review") as m, mock.patch("ct.config.load", return_value=object()), redirect_stderr(io.StringIO()):
+        with mock.patch("armada.client.cli.after_install_review") as m, mock.patch("armada.config.load", return_value=object()), redirect_stderr(io.StringIO()):
             setup_cli.finish(None, [], True)
             setup_cli.finish(None, [("a job went through the whole loop", "failed", "")], False)
             self.assertEqual(m.call_count, 0)
@@ -227,7 +227,7 @@ class Screens(unittest.TestCase):
             self.assertEqual(m.call_count, 1)
 
     def test_an_install_still_succeeds_when_the_summary_breaks(self):
-        with mock.patch("ct.client.cli.after_install_review", side_effect=RuntimeError("boom")), mock.patch("ct.config.load", return_value=object()), redirect_stderr(io.StringIO()) as err:
+        with mock.patch("armada.client.cli.after_install_review", side_effect=RuntimeError("boom")), mock.patch("armada.config.load", return_value=object()), redirect_stderr(io.StringIO()) as err:
             self.assertEqual(setup_cli.finish(None, [], False), 0)
         self.assertIn("boom", err.getvalue())
 

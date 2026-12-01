@@ -5,12 +5,12 @@ from unittest import mock
 
 import support  # noqa: F401
 
-from ct import mailshell
+from armada import mailshell
 
 Q, R = "/var/lib/x-mail/queue.git", "/var/lib/x-mail/results.git"
 
 
-WQ, WR = "C:/ProgramData/claude-tenta/state-mail/queue.git", "C:/ProgramData/claude-tenta/state-mail/results.git"
+WQ, WR = "C:/ProgramData/armada/state-mail/queue.git", "C:/ProgramData/armada/state-mail/results.git"
 
 
 class DecideOnWindows(unittest.TestCase):
@@ -18,27 +18,27 @@ class DecideOnWindows(unittest.TestCase):
         return mailshell.decide(command, WQ, WR)
 
     def test_the_url_path_with_a_slash_before_the_drive_letter_is_the_configured_folder(self):
-        self.assertEqual(self.d("git-receive-pack '/C:/ProgramData/claude-tenta/state-mail/queue.git'"), ["git-receive-pack", WQ])
-        self.assertEqual(self.d("git-upload-pack '/C:/ProgramData/claude-tenta/state-mail/results.git'"), ["git-upload-pack", WR])
+        self.assertEqual(self.d("git-receive-pack '/C:/ProgramData/armada/state-mail/queue.git'"), ["git-receive-pack", WQ])
+        self.assertEqual(self.d("git-upload-pack '/C:/ProgramData/armada/state-mail/results.git'"), ["git-upload-pack", WR])
 
     def test_case_and_slash_style_do_not_matter_as_on_the_file_system_but_git_gets_the_configured_path(self):
-        self.assertEqual(self.d("git-upload-pack 'c:\\programdata\\Claude-Tenta\\state-mail\\QUEUE.git'"), ["git-upload-pack", WQ])
+        self.assertEqual(self.d("git-upload-pack 'c:\\programdata\\Armada\\state-mail\\QUEUE.git'"), ["git-upload-pack", WQ])
 
     def test_the_results_are_still_read_only_and_nothing_else_runs(self):
-        self.assertIsNone(self.d("git-receive-pack '/C:/ProgramData/claude-tenta/state-mail/results.git'"))
+        self.assertIsNone(self.d("git-receive-pack '/C:/ProgramData/armada/state-mail/results.git'"))
         self.assertIsNone(self.d("cmd /c dir"))
         self.assertIsNone(self.d("git-upload-pack '/C:/Windows/System32'"))
 
     def test_a_path_that_climbs_out_of_the_mailbox_is_refused(self):
-        self.assertIsNone(self.d("git-receive-pack '/C:/ProgramData/claude-tenta/state-mail/../state/queue.git'"))
-        self.assertIsNone(self.d("git-upload-pack '/D:/ProgramData/claude-tenta/state-mail/queue.git'"))
+        self.assertIsNone(self.d("git-receive-pack '/C:/ProgramData/armada/state-mail/../state/queue.git'"))
+        self.assertIsNone(self.d("git-upload-pack '/D:/ProgramData/armada/state-mail/queue.git'"))
 
 
 class MailboxFromTheLauncher(unittest.TestCase):
     def test_a_launcher_that_names_the_mailbox_needs_no_configuration_file(self):
         with mock.patch("sys.stderr"):
-            rc = mailshell.main(environ={"CT_MAILBOX": "C:/ProgramData/x/state-mail", "SSH_ORIGINAL_COMMAND": "cmd /c dir"})
-        self.assertEqual(rc, 1)                                              # refused as any other command, without ever loading ct.toml (which would have raised)
+            rc = mailshell.main(environ={"ARM_MAILBOX": "C:/ProgramData/x/state-mail", "SSH_ORIGINAL_COMMAND": "cmd /c dir"})
+        self.assertEqual(rc, 1)                                              # refused as any other command, without ever loading armada.toml (which would have raised)
 
 
 class Decide(unittest.TestCase):
@@ -67,7 +67,7 @@ class Main(unittest.TestCase):
     def test_a_refused_command_exits_with_a_message_and_runs_nothing(self):
         cfg = mock.Mock()
         cfg.path.return_value = "/var/lib/x-mail"
-        with mock.patch("ct.config.load", return_value=cfg), mock.patch.object(os, "execv") as ex, mock.patch("sys.stderr"):
+        with mock.patch("armada.config.load", return_value=cfg), mock.patch.object(os, "execv") as ex, mock.patch("sys.stderr"):
             self.assertEqual(mailshell.main(environ={"SSH_ORIGINAL_COMMAND": "id"}), 1)
             ex.assert_not_called()
 
@@ -77,7 +77,7 @@ class GitIsToldTheRepositoryIsMeant(unittest.TestCase):
         """Found on a real machine: the results repository belongs to the worker, so git refused to serve it to the mailbox account ('dubious ownership')."""
         cfg = mock.Mock()
         cfg.path.return_value = "/var/lib/x-mail"
-        with mock.patch("ct.config.load", return_value=cfg), mock.patch.object(os, "execve") as ex, mock.patch.object(os, "execv", side_effect=AssertionError("the old exec, with the whole environment")):
+        with mock.patch("armada.config.load", return_value=cfg), mock.patch.object(os, "execve") as ex, mock.patch.object(os, "execv", side_effect=AssertionError("the old exec, with the whole environment")):
             mailshell.main(environ={"SSH_ORIGINAL_COMMAND": f"git-upload-pack '{R}'"})
         (program, argv, env), _ = ex.call_args
         self.assertEqual(argv, ["git-upload-pack", R])
@@ -102,16 +102,16 @@ class TheInstalledWrapper(unittest.TestCase):
         import sys
         import tempfile
         from pathlib import Path
-        from ct import config, render
+        from armada import config, render
         from test_setup import cfg_of
         cfg = cfg_of(alerts={"kind": "none"}, transport={"kind": "direct"})
         v = render.values_for(cfg)
         tmp = Path(tempfile.mkdtemp())
-        (tmp / "ct.toml").write_text('[server]\nhost = "h"\nadmin_user = "me"\n[github]\nowner = "o"\n[transport]\nkind = "direct"\n')
+        (tmp / "armada.toml").write_text('[server]\nhost = "h"\nadmin_user = "me"\n[github]\nowner = "o"\n[transport]\nkind = "direct"\n')
         text = render.mail_shell(cfg).replace(v["lib"], str(Path(mailshell.__file__).parents[1])).replace(v["config"], str(tmp)).replace("/usr/bin/python3", sys.executable)
         script = tmp / "shell"
         script.write_text(text)
-        mailbox = config.load(str(tmp / "ct.toml")).path("mailbox")
+        mailbox = config.load(str(tmp / "armada.toml")).path("mailbox")
         run = lambda command: subprocess.run(["sh", str(script)], env={**({"SSH_ORIGINAL_COMMAND": command} if command else {}), "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
         self.assertNotIn("can only fetch", run(f"git-upload-pack '{mailbox}/queue.git'").stderr)        # an allowed command reaches the shell (git then fails: no such repository here)
         self.assertIn("can only fetch", run("id").stderr)

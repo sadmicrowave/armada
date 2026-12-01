@@ -23,7 +23,7 @@ class Lifecycle(Base):
         self.assertEqual(res["metrics"]["peak_rss_mb"], 40)
         call = self.runner.calls[0]
         self.assertEqual(call["argv"], ["/bin/echo", "hi"])                                # the argv was built from the template, not a shell string
-        self.assertEqual((call["timeout"], call["kw"]["network"], call["kw"]["claude"]), (30, False, False))
+        self.assertEqual((call["timeout"], call["kw"]["network"]), (30, False))
         self.assertTrue((self.state / "done" / "job-0001").exists())
         self.assertFalse((self.state / "queued" / "job-0001.json").exists())
         self.assertFalse((self.state / "finished" / "job-0001.json").exists())
@@ -59,7 +59,7 @@ class Lifecycle(Base):
 
     def test_a_file_is_never_written_outside_the_job_folder_even_if_the_name_check_were_wrong(self):
         from unittest import mock
-        from ct import jobs
+        from armada import jobs
         with mock.patch.object(jobs, "file_name_problem", return_value=None):                  # the name check is the first defence; this is the second, on the path actually written
             self.job("job-0001", "files", files={"../escape.txt": "pwned"})
             self.run_all()
@@ -71,7 +71,7 @@ class Lifecycle(Base):
 
     def test_the_write_path_runs_the_same_name_check_again_on_a_windows_worker(self):
         from unittest import mock
-        from ct import jobs
+        from armada import jobs
         with mock.patch.object(jobs, "check_files", side_effect=lambda files, cls, limits: files), mock.patch.object(jobs, "_on_windows", return_value=True):      # intake let it through: the write is the last defence
             self.job("job-0001", "files", files={"C:evil.txt": "x", "nul.txt": "y"})
             self.run_all()
@@ -97,8 +97,8 @@ class Lifecycle(Base):
 
 class WorkerState(Base):
     """worker-state.json: published when the environment changes, refreshed at most every half hour."""
-    FACTS = {"name": "testct", "release": "abc", "os": {"id": "ubuntu", "version": "26.04"}, "cpu": "X", "native_claude": True, "capacity": 4,
-             "claude": {"auth": "none"}, "approvers": []}
+    FACTS = {"name": "testct", "release": "abc", "os": {"id": "ubuntu", "version": "26.04"}, "cpu": "X", "capacity": 4,
+             "approvers": []}
 
     def setUp(self):
         super().setUp()
@@ -116,7 +116,7 @@ class WorkerState(Base):
     def test_it_is_published_and_says_what_the_worker_is(self):
         self.w.fetch()
         doc = self.published()
-        self.assertEqual((doc["name"], doc["os"]["version"], doc["claude"]["auth"], doc["locked"]), ("testct", "26.04", "none", False))
+        self.assertEqual((doc["name"], doc["os"]["version"], doc["locked"]), ("testct", "26.04", False))
         self.assertIn("careful", doc["classes"])
         self.assertIn("load_1m", doc["observed"])
 
@@ -128,10 +128,10 @@ class WorkerState(Base):
 
     def test_a_changed_environment_is_published_at_once(self):
         self.w.fetch()
-        self.facts["claude"] = {"auth": "account", "tool": {"kind": "native", "version": "2.1.325"}}
+        self.facts["release"] = "def"
         self.w.fetch()
         self.assertEqual(self.state_commits(), 2)
-        self.assertEqual(self.published()["claude"]["tool"]["version"], "2.1.325")
+        self.assertEqual(self.published()["release"], "def")
 
     def test_a_lockdown_is_published_even_though_a_locked_worker_does_no_other_work(self):
         self.w.fetch()
@@ -214,9 +214,9 @@ class JobCeiling(Base):
         usage = lambda free_gb, total_gb: mock.Mock(free=int(free_gb * 1e9), total=int(total_gb * 1e9))      # noqa: E731
         self.assertEqual(self.w.disk_reserve_gb(total_gb=100), 10.0)                              # 10% of the volume ...
         self.assertEqual(self.w.disk_reserve_gb(total_gb=10), 2.0)                                # ... but never less than 2 GB
-        with mock.patch("ct.worker.shutil.disk_usage", return_value=usage(1.5, 100)):
+        with mock.patch("armada.worker.shutil.disk_usage", return_value=usage(1.5, 100)):
             self.assertIn("disk nearly full", self.w.busy_reason())
-        with mock.patch("ct.worker.shutil.disk_usage", return_value=usage(50, 100)):
+        with mock.patch("armada.worker.shutil.disk_usage", return_value=usage(50, 100)):
             self.assertIsNone(self.w.busy_reason())
 
     def test_on_direct_the_published_file_limits_follow_the_ceiling_and_on_github_they_do_not(self):
