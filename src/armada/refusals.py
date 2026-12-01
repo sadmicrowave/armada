@@ -431,6 +431,12 @@ define("win.release.lookup_failed", "error", "The real error text of a Windows r
 define("win.release.none", "error", "A Windows worker is installed from a release tag, so without one there is nothing to install.", "No Windows release has been published yet",
        "A Windows worker is installed from a release-win-X.Y.Z tag of the project, and there is none.", who="client",
        steps=["Ask the project's owner to publish one, or give a commit with --set updates.source=<your fork>"])
+define("win.release.no_signers", "security", "A Windows release is installed only from a tag signed by a key the administrator trusts, so without a trust list nothing is chosen (the Linux path does the same).",
+       "There is no list of trusted release keys on this computer", "{path} is missing, so no Windows release tag can be checked, and none is installed from an unchecked tag.", who="client",
+       steps=["Put the public half of the project's release signing key in that file, one line: release-signer <type> <key>", "Nothing was changed on the Windows computer."])
+define("win.release.none_trusted", "security", "A tag nobody trusted signed is never installed on a Windows worker, so a moved or forged tag cannot choose what it runs.",
+       "No Windows release is signed by a trusted key", "These tags were found but none is signed by a key in {path}: {tags}.", who="client",
+       steps=["Ask the project's owner for a signed release-win tag, or add the signer's key to that file if you trust it.", "Nothing was changed on the Windows computer."])
 define("win.unreachable", "error", "A computer that cannot be reached over SSH is named as that before any step runs, so it is not reported as a failure of a later step.", "The Windows computer cannot be reached over SSH",
        "{said}", who="client", steps=["Run ssh USER@HOST hostname to see whether it answers, then run the same command again."])
 define("win.mailbox.unreachable", "error", "The worker's mailbox is reached over SSH from this computer; the real error and how to test the key by hand are shown.", "This computer could not reach the worker's mailbox",
