@@ -186,7 +186,7 @@ class Packages:
         """The exact commands that install these packages for real, as root (run after the administrator approves the registry)."""
         by, out = split_pkgs(pkgs), []
         if by.get("apt"):
-            out.append(["apt-get", "install", "--no-install-recommends", "-y", *by["apt"]])
+            out.append(["apt-get", "-o", "DPkg::Lock::Timeout=300", "install", "--no-install-recommends", "-y", *by["apt"]])
         if by.get("npm"):
             out.append(["npm", "install", "--prefix", str(self.tools_root / "npm"), "--ignore-scripts", "--no-audit", "--no-fund", *by["npm"]])
         if by.get("pip"):

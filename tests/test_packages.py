@@ -143,7 +143,8 @@ class Planning(unittest.TestCase):
     def test_permanent_commands_are_exact_and_safe(self):
         p, tools, _ = make()
         cmds = p.permanent_commands(["apt:jq", "npm:eslint@9.12.0", "pip:pyflakes==3.2.0"])
-        self.assertEqual(cmds[0], ["apt-get", "install", "--no-install-recommends", "-y", "jq"])
+        # a just-booted machine holds the apt lock: wait for it (up to 5 minutes) instead of failing at once
+        self.assertEqual(cmds[0], ["apt-get", "-o", "DPkg::Lock::Timeout=300", "install", "--no-install-recommends", "-y", "jq"])
         self.assertIn("--ignore-scripts", cmds[1])
         self.assertEqual(cmds[1][-1], "eslint@9.12.0")
         for flag in ("--only-binary=:all:", "--upgrade", "--no-input"):
@@ -160,7 +161,7 @@ class Planning(unittest.TestCase):
         exp = " | ".join(plan["experiment"])
         self.assertIn(f"{p.env_root}/job-1/apt", exp)
         self.assertIn("--ignore-scripts", exp)
-        self.assertIn("apt-get install", plan["permanent"][0])
+        self.assertIn("apt-get -o DPkg::Lock::Timeout=300 install", plan["permanent"][0])
 
     def test_plan_problems(self):
         p, _, _ = make(run=self.fake(), which=lambda n: None)
@@ -176,7 +177,7 @@ class Planning(unittest.TestCase):
     def test_the_approval_text_uses_the_product_and_apply_command(self):
         p, _, _ = make(run=self.fake(), product="homect", apply_command="homect-admin apply")
         text = p.plan_text(p.plan(["apt:jq"], "j"))
-        for needle in ("INSTALL REQUIRED", "software homect does not have", "THROWAWAY folder", "`homect-admin apply`", "NO network", "apt-get install"):
+        for needle in ("INSTALL REQUIRED", "software homect does not have", "THROWAWAY folder", "`homect-admin apply`", "NO network", "apt-get -o DPkg::Lock::Timeout=300 install"):
             self.assertIn(needle, text)
         self.assertEqual(p.plan_text(p.plan([])), "")
         self.assertNotIn("armada", text)
