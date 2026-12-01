@@ -144,6 +144,19 @@ class Prune(RepoFixture):
 
 
 class EndToEnd(RepoFixture):
+    def test_a_plain_send_to_the_only_worker_is_in_the_audit_trail_and_audit_shows_it(self):
+        from armada.client import audit
+        code, out, err = self.run_cli("submit", "echo", "-p", "word=hello", "--no-wait")
+        jid = out.strip()
+        self.assertEqual(code, 0)
+        rows = [r for r in audit.read(self.home) if r["job"] == jid]
+        self.assertEqual([r["event"] for r in rows], ["placed"])
+        self.assertEqual(rows[0]["class"], "echo")
+        self.assertEqual(rows[0]["why"], "the only worker")
+        code, out, err = self.run_cli("audit")
+        self.assertEqual(code, 0)
+        self.assertIn(jid, out + err)
+
     def test_submit_through_the_worker_and_back(self):
         code, out, err = self.run_cli("submit", "echo", "-p", "word=hello", "--no-wait")
         jid = out.strip()

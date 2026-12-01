@@ -412,6 +412,8 @@ def cmd_submit(ctx, a):
         audit.placed(ctx, ids, a.cls, ctx.product, getattr(ctx, "choice", None))
         health.keep_sent(ctx.home_main, info, a.cls, ids, batches, job)
         retry.plan_sent(ctx.home_main, info, a.cls, ids)
+    else:                                                                  # a plain send to the only worker: it is in the audit trail too, so status and `arm-run audit` show it running and finished
+        audit.placed(ctx, ids, a.cls, ctx.product, why="the only worker")
     if place.prune_due(ctx.home):                         # housekeeping, an hour apart: it is a network round trip that almost never finds anything to do
         try:
             r.prune_jobs()
