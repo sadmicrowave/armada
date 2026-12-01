@@ -10,7 +10,7 @@ The administrator's computer, over the same SSH PowerShell transport as `arm-set
 ## Choosing the release (fixes S28)
 1. This computer makes a throw-away bare repository, fetches `refs/tags/release-win-*` from `updates.source`, and for each tag, highest version first, runs `git verify-tag` with `gpg.format=ssh` and `gpg.ssh.allowedSignersFile=<client home>/allowed_signers`: the same check the Linux path uses on the worker (`update.fetch_release`).
 2. A tag that is lightweight, unsigned or signed by a key not in that file is skipped and named ("ignoring release-win-0.2.0: not signed by a trusted key"). The first tag that verifies wins; its commit is `git rev-parse tag^{commit}` of the verified object, never taken from `ls-remote` text.
-3. **Decision 2026-11-30 (loosened):** with no `allowed_signers` file the newest `release-win-*` tag is used as before, and the output says "not verified" and where to put the key list to turn the check on. A list that exists is always obeyed: no tag that verifies, no install (refusal `win.release.none_trusted`). `ARM_WINDOWS_RELEASE_COMMIT` is also stated as "not verified".
+3. **Decision 2026-12-01 (supersedes the 2026-11-30 loosening):** with no `allowed_signers` file nothing is installed: a loud warning says the release was not checked and names the command that creates the list (refusal `win.release.no_trust_list`). `--allow-unverified` (on `arm-admin update` and `arm-setup add-worker`) is the only way on; the output then says "not verified". A list that exists is always obeyed: no tag that verifies, no install (refusal `win.release.none_trusted`). `ARM_WINDOWS_RELEASE_COMMIT` is also stated as "not verified".
 4. Downgrade: a verified tag whose version is lower than the installed release is refused unless the administrator names it (`--rev`, later). The Windows worker records the installed tag and commit in `config\installed-release` (open question 3).
 5. Used by `add-worker` as well as by update, so the first install is verified the same way.
 
@@ -36,7 +36,7 @@ Stopping the task ends the running job with its Job Object (kill on close). So: 
 Linux and Windows are two release lines (`release-X.Y.Z`, `release-win-X.Y.Z`), looked up separately, each verified against its own trust path (Linux on the worker, Windows on this computer, one shared key list is allowed). The banner and roster count them separately; a Windows line with no signed tag leaves Windows workers alone and does not stop Linux ones. The exit code stays the worst result.
 
 ## Build order
-1. **Built:** release choice (`winrelease.choose_release`: signed tag when the list exists, newest tag marked unverified when not), used by `arm-setup add-worker` and by update.
+1. **Built:** release choice (`winrelease.choose_release`: signed tag when the list exists, nothing chosen when not, unless --allow-unverified), used by `arm-setup add-worker` and by update.
 2. **Built:** the update step (`winupdate.update`): read the installed commit, stop the task, keep `release.previous`, fetch the commit into place, start the task, self-test (`winupdate.selftest`: `win-status` through the real mailbox), restore on any failure. `winupdate.wait_until_idle` waits (default 10 minutes) for a running job, else the worker is left alone and says so.
 3. **Built:** `arm-admin update` for Windows workers (`cli.update_windows_worker`, `update_plan` says "windows"): one worker or a fleet, its own lookup of the Windows line, asked per worker, counted in the roster and the summary, `--check` reports only.
 4. **Verified on the Windows 11 VM (2026-11-30):** the installed-commit, keep-a-copy and put-it-back scripts (against the earlier-named install the VM still has). **Not verified on a real machine:** stop and start of the task through an update, the fetch step on an update, the self-test after a restart, a rollback that actually fires, the VM running the renamed `armada` layout. A full run needs a published `release-win` tag that holds this code and an `armada` install on the VM.
@@ -45,7 +45,7 @@ Linux and Windows are two release lines (`release-X.Y.Z`, `release-win-X.Y.Z`), 
 1. Should a Windows worker ever update itself (a scheduled task that verifies on the Windows computer)? It would need `allowed_signers` kept on the worker and a path for the worker account to write the release folder, which it deliberately cannot. Assumed: no, administrator-run only.
 2. Where does the trust list live on the administrator's computer? Assumed `<client home>/allowed_signers`, shared by every Windows worker; per-worker lists and reuse of the Linux server's file are alternatives.
 3. Is a recorded `installed-release` file enough for downgrade protection, or should the tag's signed content carry a minimum version?
-4. (Decided 2026-11-30: a missing list does not refuse, see above.) Should the unverified fallback warn on every run, or once per worker?
+4. (Decided 2026-12-01: a missing list refuses unless --allow-unverified, see above.) Should the unverified fallback warn on every run, or once per worker?
 5. Wait-for-job limit is 10 minutes and there is no `--now` yet (a running job always means the worker is left alone): confirm.
 6. Does the self-test need an approval on Windows (`tier` is always `approve` in the design, but `win-status` is `auto` today)?
 7. Windows 10 is unverified (the same one line as elsewhere).

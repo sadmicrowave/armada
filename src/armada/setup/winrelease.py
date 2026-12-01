@@ -105,9 +105,17 @@ def select_verified(url, signers, run=subprocess.run, now=time.time, timeout=120
         return {"checked": stamp, **({"skipped": skipped} if skipped else {})}
 
 
-def choose_release(url, signers, run=subprocess.run):
-    """The Windows release to install. With a trust list (`signers` exists) only a signed tag is chosen (select_verified, `verified: True`). Without one the newest tag is used as before and the entry says
-    `verified: False`, so the caller tells the person it was not checked and how to turn the check on (decision 2026-11-30: a missing list loosens, never refuses; a list that exists is always obeyed)."""
+def choose_release(url, signers, run=subprocess.run, allow_unverified=False):
+    """The Windows release to install. With a trust list (`signers` exists) only a signed tag is chosen (select_verified, `verified: True`). Without one nothing is chosen ({no_signers: True}): the caller refuses and
+    names the command that creates the list, unless the person passed --allow-unverified, which uses the newest tag with `verified: False` (decision 2026-12-01: a missing list never proceeds silently; a list that exists is always obeyed)."""
     if Path(signers).is_file():
         return select_verified(url, signers, run=run)
+    if not allow_unverified:
+        return {"checked": int(time.time()), "no_signers": True}
     return {**updatecheck.check_now(url, run=run, platform="windows"), "verified": False}
+
+
+def trust_list_steps(signers):
+    """What to tell a person whose trust list is missing: the command that creates it (one line per trusted signer: a name, then the signer's SSH public key) and the explicit way past it."""
+    return [f"Create the trust list with the project owner's SSH public key: echo \"release-owner $(cat OWNER_KEY.pub)\" > {signers}",
+            "Or, knowing nothing checks who signed the release, add --allow-unverified to this command to continue without the check."]

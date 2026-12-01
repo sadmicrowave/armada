@@ -182,11 +182,25 @@ if __name__ == "__main__":
 
 
 class Choose(unittest.TestCase):
-    def test_without_a_trust_list_the_newest_tag_is_used_and_marked_not_verified_and_with_one_it_is_obeyed(self):
+    LS = type("R", (), {"returncode": 0, "stdout": f"{'d' * 40}\trefs/tags/release-win-0.3.0\n", "stderr": ""})()
+
+    def test_without_a_trust_list_nothing_is_chosen_and_the_network_is_not_asked(self):
         with tempfile.TemporaryDirectory() as t:
-            ls = type("R", (), {"returncode": 0, "stdout": f"{'d' * 40}\trefs/tags/release-win-0.3.0\n", "stderr": ""})()
-            got = winrelease.choose_release("https://example.invalid/p.git", Path(t) / "nope", run=lambda *a, **k: ls)
+            got = winrelease.choose_release("https://example.invalid/p.git", Path(t) / "nope", run=lambda *a, **k: self.fail("asked"))
+            self.assertEqual((got.get("no_signers"), "tag" in got), (True, False))
+
+    def test_allow_unverified_uses_the_newest_tag_and_says_so(self):
+        with tempfile.TemporaryDirectory() as t:
+            got = winrelease.choose_release("https://example.invalid/p.git", Path(t) / "nope", run=lambda *a, **k: self.LS, allow_unverified=True)
             self.assertEqual((got["tag"], got["verified"]), ("release-win-0.3.0", False))
+
+    def test_a_list_that_exists_is_obeyed_even_with_allow_unverified(self):
+        with tempfile.TemporaryDirectory() as t:
             (Path(t) / "s").write_text("")
-            got = winrelease.choose_release("https://example.invalid/p.git", Path(t) / "s", run=lambda *a, **k: type("R", (), {"returncode": 1, "stdout": "", "stderr": "x"})())
-            self.assertNotIn("tag", got)                                                  # a list that exists is obeyed: no verified tag, no release
+            got = winrelease.choose_release("https://example.invalid/p.git", Path(t) / "s", run=lambda *a, **k: type("R", (), {"returncode": 1, "stdout": "", "stderr": "x"})(), allow_unverified=True)
+            self.assertNotIn("tag", got)                                                  # no verified tag, no release
+
+    def test_the_steps_name_the_list_and_the_flag(self):
+        steps = " ".join(winrelease.trust_list_steps("/h/allowed_signers"))
+        self.assertIn("> /h/allowed_signers", steps)
+        self.assertIn("--allow-unverified", steps)

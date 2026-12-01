@@ -91,6 +91,7 @@ def build_parser():
         s.add_argument("--worker", metavar="NAME", help="install, uninstall, rename, transport: act on this worker (its install name, address or listed name); without it, install scans and asks, the others act on your first install")
         s.add_argument("--worker-name", help="with add-worker: the new worker's install name (default: made from its hostname)")
         s.add_argument("--port", type=int, default=22, help="with add-worker: its SSH port")
+        s.add_argument("--allow-unverified", action="store_true", help="with add-worker on Windows: install the newest release even though there is no allowed_signers list to check who signed it (never the default)")
         s.add_argument("--to", help="with rename --here (on the server): the new name")
         s.add_argument("--json", action="store_true", help="with rename --here: print the plan as JSON (the client half draws it)")
         s.add_argument("--no-sandbox-test", action="store_true", help="rename only: skip the check of the services' sandbox (a test machine whose systemd cannot enforce one; never on a real worker)")

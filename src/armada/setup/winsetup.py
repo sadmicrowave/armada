@@ -17,14 +17,14 @@ FIRST_JOB = "win-status"
 
 
 class WindowsInstaller:
-    def __init__(self, conf, home, name, host, user, suggest=None, *, run=None, say=None, find_release=None, repos_factory=None, submit=None, sleep=time.sleep, release_commit=None, wait_s=120, styled=False):
+    def __init__(self, conf, home, name, host, user, suggest=None, *, run=None, say=None, find_release=None, repos_factory=None, submit=None, sleep=time.sleep, release_commit=None, wait_s=120, styled=False, allow_unverified=False):
         self.conf, self.home, self.name, self.host, self.user = Path(conf), Path(home), name, host, user
         self.suggest = suggest or {}
         self.port = int(self.suggest.get("server.ssh_port", 22) or 22)
         self.run = run or wintools.ssh_runner(user, host, self.port)
         self.say = say or (lambda m: None)
         self.signers = self.home / "allowed_signers"                  # the keys whose signed release-win tags are trusted (docs/design/WINDOWS-UPDATE.md, S28)
-        self.find_release = find_release or (lambda url, platform=None: winrelease.choose_release(url, self.signers))
+        self.find_release = find_release or (lambda url, platform=None: winrelease.choose_release(url, self.signers, allow_unverified=allow_unverified))
         self.repos_factory, self.submit, self.sleep, self.wait_s = repos_factory, submit, sleep, wait_s
         self.release_commit = release_commit or os.environ.get("ARM_WINDOWS_RELEASE_COMMIT")          # for testing a commit that has no release tag yet; never needed in normal use
         self.report = []
@@ -74,6 +74,8 @@ class WindowsInstaller:
         entry = self.find_release(cfg.updates.source, platform="windows")
         if entry.get("error"):
             raise refuse.error("win.release.lookup_failed", steps=[f"Open {cfg.updates.source} in a browser on this computer; if it does not load, the connection to it is the problem"], reason=entry["error"])
+        if entry.get("no_signers"):
+            raise refuse.error("win.release.no_trust_list", steps=winrelease.trust_list_steps(self.signers), path=str(self.signers))
         if entry.get("skipped") and not entry.get("tag"):
             raise refuse.error("win.release.none_trusted", path=str(self.signers), tags=", ".join(entry["skipped"]))
         for skipped in (entry.get("skipped") or []) if entry.get("tag") else []:

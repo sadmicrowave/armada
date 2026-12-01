@@ -473,7 +473,7 @@ def _update_this_computer(ctx, a, tag):
 def cmd_update(ctx, a):
     """Is there a newer release? Show what changed, then (only if you say yes) update this computer and, separately, the worker."""
     if _is_windows(ctx):                                              # a Windows worker has its own release line and its own update step
-        return update_windows_worker(ctx, a, _latest_windows_release(ctx))
+        return update_windows_worker(ctx, a, _latest_windows_release(ctx, getattr(a, "allow_unverified", False)))
     entry, tag = _latest_release(ctx)
     state = workers.read_state(ctx.repos.results) or {}
     if not tag:
@@ -500,10 +500,10 @@ def _is_windows(c):
     return (workers.read_state(c.repos.results) or {}).get("platform") == "windows"
 
 
-def _latest_windows_release(ctx):
+def _latest_windows_release(ctx, allow_unverified=False):
     """The Windows release to install (docs/design/WINDOWS-UPDATE.md): the newest signed tag when this computer has an allowed_signers list, else the newest tag, said to be unchecked. Asked once."""
     from ..setup import winrelease
-    entry = winrelease.choose_release(ctx.source.url, Path(ctx.home) / "allowed_signers")
+    entry = winrelease.choose_release(ctx.source.url, Path(ctx.home) / "allowed_signers", allow_unverified=allow_unverified)
     if "error" in entry:
         raise refuse.error("update.check_failed", steps=[f"Is {ctx.source.url} reachable? Try: git ls-remote --tags {ctx.source.url}"], reason=entry["error"])
     return entry
@@ -511,13 +511,19 @@ def _latest_windows_release(ctx):
 
 def update_windows_worker(c, a, entry, outcomes=None, wait_s=600, runner=None, selftest=None):
     """Bring one installed Windows worker to `entry` (from _latest_windows_release): ask, wait for a running job, swap, self-test, roll back on failure. Returns the exit code; `outcomes` gets (name, what)."""
-    from ..setup import winupdate, wintools
+    from ..setup import winrelease, winupdate, wintools
 
     def done(what, rc):
         if outcomes is not None:
             outcomes.append((c.name, what))
         return rc
     name = alias.show(c.name)
+    if entry.get("no_signers"):
+        path = str(Path(c.home) / "allowed_signers")
+        emit("NOT CHECKED: there is no list of trusted signing keys, so the Windows release was not installed", ("Worker", name), ("Missing", path),
+             "Without it this computer cannot tell whether the release was signed by the project's owner or by someone else. Nothing was changed on the Windows computer.", tag="REFUSED", color=RED,
+             steps=winrelease.trust_list_steps(path), steps_label="What to do")
+        return done("left", 1)
     if not entry.get("tag"):
         if entry.get("skipped"):
             emit("No Windows release is signed by a trusted key", ("Worker", name), ("Tags found", ", ".join(entry["skipped"])), ("Trust list", str(Path(c.home) / "allowed_signers")),
@@ -536,7 +542,7 @@ def update_windows_worker(c, a, entry, outcomes=None, wait_s=600, runner=None, s
         emit("Already current", ("Worker", name), ("Release", f"{entry['tag']} ({entry['commit'][:9]})"), tag="OK", color=GREEN)
         return done("current", 0)
     emit("A Windows release is available", ("Worker", name), ("Installed", have[:9] or "unknown"), ("Latest", f"{entry['tag']} ({entry['commit'][:9]})"),
-         ("Signature", "checked against your trusted keys" if entry.get("verified") else "not checked: no allowed_signers list on this computer"), tag="UPDATE", color=CYAN)
+         ("Signature", "checked against your trusted keys" if entry.get("verified") else "not checked: --allow-unverified was given and there is no allowed_signers list on this computer"), tag="UPDATE", color=CYAN)
     if getattr(a, "check", False):
         return done("left", 0)
     if not c.confirm(f"Install {entry['tag']} on {c.ssh.host} now? (it stops the worker for a moment, tests it, and puts the old release back if the test fails)", a.yes):
@@ -609,7 +615,7 @@ def cmd_update_fleet(ctx, targets, a):
     sub = argparse.Namespace(rev=entry["commit"] if tag else None, yes=a.yes, force=False, no_verify=False, full=False, outcomes=outcomes, worker=None, cmd="apply")
     rc = run_fleet(ctx, "apply", todo, sub, label="update") if todo and not a.check else 0
     if win:
-        wentry = _latest_windows_release(ctx)
+        wentry = _latest_windows_release(ctx, getattr(a, "allow_unverified", False))
         for name, c in win:
             _ui.show([cards.rule(f"update: {alias.show(name)}", "WORKER", _ui.PRIMARY)], stream=sys.stdout)
             try:
@@ -1471,7 +1477,7 @@ def apply(ctx, a):
     if theirs and theirs != release.PLATFORM:                                                   # this release installs on Linux; another platform has its own release line
         emit("This release is not for that worker", ("Worker", alias.show(ctx.name)), ("It runs", theirs), ("This release is for", release.PLATFORM),
              "Nothing was changed. A worker on another platform is brought up to date with the release line made for it.", tag="NOT CHANGED", color=YELLOW,
-             steps=["Updating a Windows worker that is already installed is not built yet (docs/design/WINDOWS-SPECIAL-USE.md); its own release line exists."] if theirs == "windows" else None, steps_label="What to do")
+             steps=["Update a Windows worker with: arm-admin update --worker NAME (it has its own release line, release-win-X.Y.Z)."] if theirs == "windows" else None, steps_label="What to do")
         if outcomes is not None:
             outcomes.append((ctx.name, "left"))
         return 1
@@ -1632,6 +1638,7 @@ def build_parser():
     yes(s)
     s = sp.add_parser("update", add_help=False)
     s.add_argument("--check", action="store_true", help="only say whether a newer release exists; change nothing")
+    s.add_argument("--allow-unverified", action="store_true", help="a Windows worker: use the newest release even though there is no allowed_signers list to check who signed it (never the default)")
     yes(s)
     s = sp.add_parser("workers", add_help=False)
     s.add_argument("action", nargs="?", choices=["list", "add", "remove", "use", "rename"], help="list (default): compare the workers; add or remove one; use: dedicate a command to a worker; rename: give a worker a name here (an alias)")

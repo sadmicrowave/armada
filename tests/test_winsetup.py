@@ -153,6 +153,13 @@ class Failures(Fixture):
         self.assertIn("No Windows release has been published", e.exception.title)
         self.assertEqual(self.sent, [])
 
+    def test_a_missing_trust_list_stops_before_anything_is_changed_and_names_the_flag(self):
+        with self.assertRaises(SetupError) as e:
+            self.installer(release={"checked": 1, "no_signers": True}).run_all()
+        self.assertIn("NOT", e.exception.title)
+        self.assertIn("--allow-unverified", " ".join(e.exception.steps))
+        self.assertEqual(self.sent, [])
+
     def test_a_release_that_cannot_be_looked_up_says_why(self):
         with self.assertRaises(SetupError) as e:
             self.installer(release={"checked": 1, "error": "could not reach the release source"}).run_all()

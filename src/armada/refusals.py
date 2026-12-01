@@ -434,6 +434,9 @@ define("win.release.none", "error", "A Windows worker is installed from a releas
 define("win.release.none_trusted", "security", "A tag nobody trusted signed is never installed on a Windows worker, so a moved or forged tag cannot choose what it runs.",
        "No Windows release is signed by a trusted key", "These tags were found but none is signed by a key in {path}: {tags}.", who="client",
        steps=["Ask the project's owner for a signed release-win tag, or add the signer's key to that file if you trust it.", "Nothing was changed on the Windows computer."])
+define("win.release.no_trust_list", "security", "With no list of trusted signing keys nothing says who made a Windows release, so it is never installed unless the person asks for that by name (--allow-unverified).",
+       "There is no list of trusted signing keys, so the Windows release was NOT checked", "{path} does not exist, so this computer cannot tell whether the newest release-win tag was signed by the project's owner or by someone else.", who="client",
+       steps=["Create allowed_signers in your client folder with the project owner's SSH public key, or add --allow-unverified to the same command to continue without the check.", "Nothing was changed on the Windows computer."])
 define("win.unreachable", "error", "A computer that cannot be reached over SSH is named as that before any step runs, so it is not reported as a failure of a later step.", "The Windows computer cannot be reached over SSH",
        "{said}", who="client", steps=["Run ssh USER@HOST hostname to see whether it answers, then run the same command again."])
 define("win.mailbox.unreachable", "error", "The worker's mailbox is reached over SSH from this computer; the real error and how to test the key by hand are shown.", "This computer could not reach the worker's mailbox",

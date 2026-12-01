@@ -59,7 +59,7 @@ class UpdateEveryWorker(AdminBase):
 
     def test_every_worker_is_visited_one_failing_one_declined_and_the_summary_and_exit_code_say_so(self):
         (self.ctx.repos.results / "worker-state.json").write_text(json.dumps({"release": self.old}))
-        code, out, err = self.run_update(self.fleet(), "--yes")
+        code, out, err = self.run_update(self.fleet(), "--yes", "--allow-unverified")
         text = out + err
         self.assertEqual([n for n, _ in self.visited], ["testct", "broken", "declined", "good"])      # the current one is not visited; the others are, whatever happened to the one before; a Windows worker has its own update step
         self.assertEqual({r for _, r in self.visited}, {self.new})                                              # one release for all of them
@@ -85,9 +85,17 @@ class UpdateEveryWorker(AdminBase):
         self.assertEqual(self.local_updates, [])                    # "no" for this computer; each worker is still asked its own question (the real apply asks it)
 
     def test_check_shows_the_devices_and_changes_nothing(self):
-        code, out, err = self.run_update(self.fleet(), "--check")
+        code, out, err = self.run_update(self.fleet(), "--check", "--allow-unverified")
         self.assertEqual((code, self.visited, self.local_updates), (0, [], []))
         self.assertIn("The update would touch", out + err)
+
+    def test_a_windows_worker_with_no_trust_list_is_refused_in_a_fleet_and_the_rest_go_on(self):
+        (self.ctx.repos.results / "worker-state.json").write_text(json.dumps({"release": self.old}))
+        code, out, err = self.run_update([("testct", self.ctx), self.worker("winbox", self.old, "windows")], "--yes")
+        self.assertIn("--allow-unverified", out + err)
+        self.assertEqual(len(self.lookups), 1, "the Windows line is not looked up on the network without a trust list")
+        self.assertEqual([n for n, _ in self.visited], ["testct"])
+        self.assertEqual(code, 1)
 
     def test_every_worker_current_is_said_once(self):
         code, out, err = self.run_update([("a", self.worker("a", self.new)[1]), self.worker("b", self.new)], answers=["n"])
@@ -546,3 +554,36 @@ class UpdateWindowsWorker(AdminBase):
             rc = cli.update_windows_worker(self.c, argparse.Namespace(yes=True, check=False), {"checked": 1, "skipped": ["release-win-0.2.0"]}, outcomes, runner=lambda a, b: self.fail("touched"))
         self.assertEqual((rc, outcomes), (1, [("winbox", "left")]))
         self.assertIn("trusted key", out.getvalue())
+
+    def test_a_missing_trust_list_refuses_loudly_and_never_touches_the_computer(self):
+        outcomes = []
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch("sys.stderr", out):
+            rc = cli.update_windows_worker(self.c, argparse.Namespace(yes=True, check=False), {"checked": 1, "no_signers": True}, outcomes, runner=lambda a, b: self.fail("touched"))
+        self.assertEqual((rc, outcomes), (1, [("winbox", "left")]))
+        for word in ("NOT CHECKED", "allowed_signers", "--allow-unverified", "Nothing was changed"):
+            self.assertIn(word, out.getvalue())
+
+    def test_allow_unverified_installs_and_says_the_signature_was_not_checked(self):
+        self.entry = {**self.entry, "verified": False}
+        rc, outcomes, out = self.go(self.OLD)
+        self.assertEqual((rc, outcomes), (0, [("winbox", "installed")]))
+        self.assertIn("--allow-unverified was given", out)
+
+    def test_a_fetch_that_fails_midway_puts_the_old_release_back(self):
+        from armada.setup import winupdate
+
+        def fake(argv, text):
+            if "robocopy.exe $prev $rel" in text:
+                self.calls.append("restore")
+                return 0, "CT-RESULT " + json.dumps({"restored": True})
+            if "robocopy.exe $rel $prev" in text:
+                return 0, "CT-RESULT " + json.dumps({"commit": self.OLD, "kept": "x"})
+            if "fetch -q --depth 1" in text:
+                return 1, "CT-ERROR " + json.dumps({"what": "release", "detail": "the fetch failed: no route"})
+            if "rev-parse HEAD" in text:
+                return 0, "CT-RESULT " + json.dumps({"commit": self.OLD})
+            return 0, "CT-RESULT " + json.dumps({"task": "t", "started": True, "processes": []})
+        with mock.patch.object(winupdate, "wait_until_idle", return_value=True), mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch("sys.stderr", out):
+            rc = cli.update_windows_worker(self.c, argparse.Namespace(yes=True, check=False), self.entry, [], runner=fake, selftest=lambda: self.fail("no test after a failed fetch"))
+        self.assertEqual((rc, self.calls), (1, ["restore"]))
+        self.assertIn("no route", out.getvalue())
