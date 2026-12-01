@@ -23,7 +23,7 @@ one() {  # one route: clone (from the cache, or from the shared baseline), copy 
   if [ "$FROM" = "$CACHE" ]; then e2e_locked "cache-$TAG" orbctl clone "$FROM" "$M" >/dev/null 2>&1 || { echo "clone failed" ; return 2; }      # the cache is shared: no run rebuilds it while another clones from it
   else orbctl clone "$FROM" "$M" >/dev/null 2>&1 || { echo "clone failed" ; return 2; }; fi
   [ "$FROM" = "$CACHE" ] && { git ls-files -z --cached --others --exclude-standard | COPYFILE_DISABLE=1 tar --null -T - -cf - | orb -m "$M" -u root bash -c 'rm -rf /opt/arm-src && mkdir -p /opt/arm-src && tar -xf - -C /opt/arm-src' 2>&1 | grep -v "^tar:"; } || true
-  [ "$route" = upgrade ] && git archive "${E2E_FROM_REV:-f4c9ae706}" | orb -m "$M" -u root bash -c 'rm -rf /opt/arm-old && mkdir -p /opt/arm-old && tar -xf - -C /opt/arm-old'       # the OLDER release the upgrade route installs first
+  [ "$route" = upgrade ] && git archive "${E2E_FROM_REV:-d707e79}" | orb -m "$M" -u root bash -c 'rm -rf /opt/arm-old && mkdir -p /opt/arm-old && tar -xf - -C /opt/arm-old'       # the OLDER release the upgrade route installs first
   local sub=routes/$script.sh; [ "$script" = baseline ] && sub=baseline.sh
   orb -m "$M" -u root bash /opt/arm-src/tests/e2e/$sub >"$OUT/$route.out" 2>&1
   local rc=$?
