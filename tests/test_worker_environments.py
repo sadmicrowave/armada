@@ -176,14 +176,14 @@ class Housekeeping(EnvBase):
         self.assertEqual(self.pk.envs.keys(), [])
         self.assertTrue(any("disk nearly full" in m and "least recently used environment" in m for m in self.logged))
 
-    def test_apt_leftovers_of_retired_classes_are_logged_once_and_never_removed(self):
+    def test_apt_leftovers_of_retired_classes_are_logged_once_and_never_removed_by_the_worker(self):
         (self.state / "apt-manifest.json").write_text(json.dumps({"v": 1, "packages": {"tree": {"classes": ["gone"], "mb": 1.5}}}))
         self.w.prune_envs()
         self.w.prune_envs()
         said = [m for m in self.logged if "apt package" in m]
         self.assertEqual(len(said), 1)
         self.assertIn("(tree, 1.5 MB)", said[0])
-        self.assertIn("only reports them", said[0])
+        self.assertIn("arm-update --remove-packages", said[0])
 
     def test_the_worker_publishes_its_environments_for_arm_admin_workers(self):
         self.lint("job-1")

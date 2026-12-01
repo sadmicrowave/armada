@@ -249,6 +249,58 @@ class AptManifest(unittest.TestCase):
         self.assertEqual(sorted(listed), ["jq"])                                             # git was there before armada: never listed
         self.assertEqual(listed["jq"]["classes"], ["a"])
 
+    def removal(self, simulated=None, installed=True):
+        """A packages object whose manifest lists jq (class a) and tree (class b); `simulated`: what `apt-get -s remove` would also take."""
+        sim = lambda a, k: done(a, out="".join(f"Remv {n} [1]\n" for n in [a[-1], *(simulated or {}).get(a[-1], [])]))
+        p, _, root = make(run=Fake({("dpkg", "-s"): done([], rc=0 if installed else 1), ("apt-get", "-s"): sim}))
+        p.manifest.save({"jq": {"classes": ["a"], "mb": 2.0}, "tree": {"classes": ["b"], "mb": 1.0}})
+        return p, root
+
+    def test_removal_is_a_dry_run_unless_confirmed(self):
+        p, root = self.removal()
+        ran, said = [], []
+        self.assertEqual(p.remove_retired_packages({"classes": {"b": {"packages": ["apt:tree"]}}}, out=said.append, run_root=ran.append), 0)
+        self.assertEqual(ran, [])
+        self.assertIn("would remove jq (2 MB)", said)
+        self.assertTrue(any("dry run" in m for m in said))
+        self.assertIn("jq", json.loads((root / "apt-manifest.json").read_text())["packages"])
+
+    def test_a_retired_class_package_is_removed_and_forgotten_when_confirmed(self):
+        p, root = self.removal()
+        ran = []
+        reg = {"classes": {"b": {"packages": ["apt:tree"]}}}
+        self.assertEqual(p.remove_retired_packages(reg, confirm=True, run_root=lambda c: ran.append(c) or done(c)), 0)
+        self.assertEqual([c[-2:] for c in ran], [["-y", "jq"]])
+        self.assertEqual(sorted(json.loads((root / "apt-manifest.json").read_text())["packages"]), ["tree"])
+
+    def test_a_package_a_remaining_class_lists_is_kept(self):
+        p, root = self.removal()
+        said = []
+        reg = {"classes": {"b": {"packages": ["apt:tree", "apt:jq"]}}}                      # class a retired, but b now wants jq too
+        p.remove_retired_packages(reg, confirm=True, out=said.append, run_root=lambda c: self.fail("must not remove"))
+        self.assertIn("kept jq: still listed by b", said)
+        self.assertEqual(sorted(json.loads((root / "apt-manifest.json").read_text())["packages"]), ["jq", "tree"])
+
+    def test_a_package_another_installed_package_needs_is_kept(self):
+        p, root = self.removal(simulated={"jq": ["libfoo"]})
+        said = []
+        p.remove_retired_packages({"classes": {}}, confirm=True, out=said.append, run_root=lambda c: done(c))
+        self.assertIn("kept jq: needed by libfoo", said)
+        self.assertEqual(sorted(json.loads((root / "apt-manifest.json").read_text())["packages"]), ["jq"])   # tree had no dependants, so it went
+
+    def test_a_missing_manifest_removes_nothing_and_says_so(self):
+        p, _, _ = make()
+        said = []
+        self.assertEqual(p.remove_retired_packages({"classes": {}}, confirm=True, out=said.append, run_root=lambda c: self.fail("nothing known")), 0)
+        self.assertTrue(said and "nothing to remove" in said[0])
+
+    def test_a_failed_removal_is_reported_and_stays_in_the_manifest(self):
+        p, root = self.removal()
+        said = []
+        reg = {"classes": {"b": {"packages": ["apt:tree"]}}}
+        self.assertEqual(p.remove_retired_packages(reg, confirm=True, out=said.append, run_root=lambda c: done(c, rc=100)), 1)
+        self.assertIn("jq", json.loads((root / "apt-manifest.json").read_text())["packages"])
+
     def test_a_second_class_asking_for_a_armada_installed_package_is_recorded_too(self):
         p, _, root = make(run=self.installer(preinstalled=[]))
         p.install_registry_packages({"classes": {"a": {"packages": ["apt:jq"]}}}, run_root=lambda c: done(c))
@@ -263,8 +315,7 @@ class AptManifest(unittest.TestCase):
         self.assertEqual([(n, mb) for n, mb in left], [("jq", 2.0)])
         self.assertIn("1 apt package from classes that no longer run remains", p.apt_leftover_text(left))
         self.assertIn("(jq, 2 MB)", p.apt_leftover_text(left))
-        self.assertIn("only reports them", p.apt_leftover_text(left))
-        self.assertIn("apt-get remove jq", p.apt_leftover_text(left))
+        self.assertIn("arm-update --remove-packages", p.apt_leftover_text(left))
         calls_before = len(p._run.calls)
         p.apt_leftovers({"classes": {}})
         self.assertFalse(any(c[0][0] in ("apt-get", "apt") and "remove" in c[0] for c in p._run.calls[calls_before:]))

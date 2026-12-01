@@ -430,9 +430,46 @@ class Packages:
         wanted = {pk[4:] for c in (registry.get("classes") or {}).values() for pk in c.get("packages") or [] if pk.startswith("apt:")}
         return self.manifest.leftovers(wanted)
 
+    def remove_retired_packages(self, registry, confirm=False, out=None, run_root=None):
+        """Remove the apt packages armada installed (the manifest) for classes that are gone. Without `confirm` it only lists them. A package a remaining class still lists, or that
+        another installed package needs (`apt-get -s remove` would take more than it), is kept and said so. Returns 0, or 1 when a removal failed."""
+        out = out or _sink()
+        import subprocess
+        run_root = run_root or (lambda cmd: subprocess.run(cmd, env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"}, timeout=self.total_timeout))
+        listed = self.manifest.load()
+        if not listed:
+            out("nothing to remove: no apt-manifest.json, or it lists no package (it only lists what armada installed)")
+            return 0
+        wanted = {pk[4:] for c in (registry.get("classes") or {}).values() for pk in c.get("packages") or [] if pk.startswith("apt:")}
+        gone, failed = [], 0
+        for name, mb in self.manifest.leftovers(wanted):
+            if self._run(["dpkg", "-s", name], 10).returncode != 0:
+                gone.append(name)                                                           # already removed by hand: just forget it
+                continue
+            sim = self._run(["apt-get", "-s", "remove", name], 60, env=APT_ENV)
+            others = sorted({m for m in re.findall(r"^Remv (\S+)", sim.stdout or "", re.M) if m != name})
+            if sim.returncode != 0 or others:
+                out(f"kept {name}: " + (f"needed by {', '.join(others)}" if others else "apt could not check it"))
+            elif not confirm:
+                out(f"would remove {name} ({mb:g} MB)")
+            else:
+                cmd = ["apt-get", "-o", "DPkg::Lock::Timeout=300", "remove", "-y", name]
+                out("removing: " + shlex.join(cmd))
+                if run_root(cmd).returncode == 0:
+                    gone.append(name)
+                else:
+                    out(f"removal failed: {shlex.join(cmd)}")
+                    failed = 1
+        for name in sorted(wanted & set(listed)):
+            out(f"kept {name}: still listed by {', '.join(sorted(c for c, v in (registry.get('classes') or {}).items() if 'apt:' + name in (v.get('packages') or [])))}")
+        if gone:
+            self.manifest.save({n: v for n, v in listed.items() if n not in gone})
+        if not confirm and any(n not in wanted for n in listed):
+            out("this was a dry run; add --yes to remove the packages listed above")
+        return failed
+
     def apt_leftover_text(self, left):
         if not left:
             return ""
-        names = " ".join(n for n, _ in left)
         return (f"{plural(len(left), 'apt package')} from classes that no longer run {'remains' if len(left) == 1 else 'remain'} on this worker "
-                f"({'; '.join(f'{n}, {mb:g} MB' for n, mb in left)}). This release only reports them; if nothing else needs them, remove with: sudo apt-get remove {names}")
+                f"({'; '.join(f'{n}, {mb:g} MB' for n, mb in left)}). To remove them (a dry run first): sudo arm-update --remove-packages")
