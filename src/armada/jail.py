@@ -71,7 +71,7 @@ def isolate(argv, network, flags=None, require=True):
 # ---- the jails ---------------------------------------------------------------------------------------------------------------------
 class Jail:
     name = "none"
-    isolates = False                    # True only where a job really cannot reach the network or the rest of the machine (a namespace or bubblewrap jail), which is what lets a profile run start without approval
+    isolates = False                    # True only where a job really cannot reach the network or the rest of the machine (a jail that hides the worker's files as well as the network, i.e. bubblewrap; not unshare), which is what lets a profile run start without approval
 
     def ready(self):
         return False
@@ -113,7 +113,7 @@ class WindowsJobObject(Jail):
 
 class Unshare(Jail):
     name = "unshare"
-    isolates = True
+    isolates = False                  # it cuts the network but jobs still see the worker's files (approvals, signers, state): not enough to start a profile run unapproved
 
     def __init__(self, flags=None):
         self._flags = flags                       # None: probe this machine; False or []: known to be unavailable; a list: use these
