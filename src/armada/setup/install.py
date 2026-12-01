@@ -394,25 +394,33 @@ class Installer:
         dk = keys_mod.DeployKeys(self.cfg, self.machine.run, self.machine.which, say=self.say, note=key_note)
         shown = False
         authed = False
-        while proc.poll() is None:
-            self._left_edge()                                  # ssh -t turns the terminal's newline handling off; what is printed here must still start at the left edge
-            if not authed:
-                authed = self.ssh.capture(f"test -e {marker}", timeout=60).returncode == 0
+        try:
+            while proc.poll() is None:
+                self._left_edge()                                  # ssh -t turns the terminal's newline handling off; what is printed here must still start at the left edge
                 if not authed:
-                    self._sleep(1)
-                    continue
-            got = {} if getattr(getattr(self, "client", None), "direct", False) else keys_mod.published(self.ssh, self.cfg.paths.config)      # Direct has no deploy keys; the files an earlier GitHub install left behind must not start the loop (seen: "could not check the deploy keys on None/...")
-            if len(got) == 2 and not dk.complete:
-                if dk.available:
-                    for which, status in dk.sync(got):
-                        if status not in ("added", "present"):
-                            self.say(f"  ERROR     could not add the {which} deploy key: {status}")
-                elif not shown:
-                    shown = True
-                    self.say("\n  `gh` is not available here, so add the server's keys to GitHub yourself:")
-                    for row in dk.manual_steps(got):
-                        self.say("  " + row)
-            self._sleep(self.poll_s)
+                    authed = self.ssh.capture(f"test -e {marker}", timeout=60).returncode == 0
+                    if not authed:
+                        self._sleep(1)
+                        continue
+                got = {} if getattr(getattr(self, "client", None), "direct", False) else keys_mod.published(self.ssh, self.cfg.paths.config)      # Direct has no deploy keys; the files an earlier GitHub install left behind must not start the loop (seen: "could not check the deploy keys on None/...")
+                if len(got) == 2 and not dk.complete:
+                    if dk.available:
+                        for which, status in dk.sync(got):
+                            if status not in ("added", "present"):
+                                self.say(f"  ERROR     could not add the {which} deploy key: {status}")
+                    elif not shown:
+                        shown = True
+                        self.say("\n  `gh` is not available here, so add the server's keys to GitHub yourself:")
+                        for row in dk.manual_steps(got):
+                            self.say("  " + row)
+                self._sleep(self.poll_s)
+        finally:                                               # a poll that raised (a timeout, a lost connection) must not leave the server half running unseen
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(5)
+                except Exception:
+                    proc.kill()
         rc = proc.returncode
         if quiet:
             self._left_edge()

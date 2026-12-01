@@ -30,6 +30,17 @@ class FakeProc:
 
     def __init__(self, ssh, rc, publish_after=2, polls=6):
         self.ssh, self.rc, self.publish_after, self.polls, self.n, self.returncode = ssh, rc, publish_after, polls, 0, None
+        self.stopped = []
+
+    def terminate(self):
+        self.stopped.append("terminate")
+        self.returncode = -15
+
+    def wait(self, timeout=None):
+        self.stopped.append("wait")
+
+    def kill(self):
+        self.stopped.append("kill")
 
     def poll(self):
         self.n += 1
@@ -80,7 +91,8 @@ class FakeSsh:
 
     def popen(self, remote, tty=True):
         self.popen_calls.append((remote, tty))
-        return FakeProc(self, self.rc)
+        self.procs = getattr(self, "procs", []) + [FakeProc(self, self.rc)]
+        return self.procs[-1]
 
 
 class InstallBase(RepoFixture):
@@ -494,6 +506,24 @@ class Failures(InstallBase):
         self.assertIn("firewall", e.exception.why)
         self.assertIn(("Exit code", "255"), e.exception.facts)
         self.assertIn(f"rm -rf {REMOTE}", ssh.calls)
+
+    def test_a_poll_that_times_out_stops_the_server_half_instead_of_leaving_it_running(self):
+        ssh = FakeSsh(rc=0)
+        real = ssh.capture
+
+        def stalls(remote, timeout=None):
+            if remote.startswith("test -e") and timeout:
+                raise ClientError("Could not connect", "no answer from worker.example in 60 seconds")
+            return real(remote, timeout)
+        ssh.capture = stalls
+        with self.assertRaises(ClientError):
+            self.installer(ssh=ssh).run_all()
+        self.assertEqual(ssh.procs[0].stopped[:2], ["terminate", "wait"])
+
+    def test_a_normal_run_never_stops_the_server_half_early(self):
+        ssh = FakeSsh(rc=0)
+        self.installer(ssh=ssh).run_all()
+        self.assertEqual(ssh.procs[0].stopped, [])
 
     def test_a_failed_server_run_stops_and_cleans_up(self):
         ssh = FakeSsh(rc=3)
