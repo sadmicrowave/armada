@@ -11,9 +11,10 @@ from pathlib import Path
 from .config import NAME_RE, PATH_RE, USER_RE
 
 # Jobs run inside the fetch and step services, so these limit what a job (or anything it runs) can reach. The update tool tests them
-# (sandboxtest) before keeping a changed unit file. Deliberately not set, because each would break jobs today: NoNewPrivileges (the thermal
-# classes use sudo), ProtectKernelTunables (fan control writes under /sys), RestrictNamespaces (network isolation uses unshare),
+# (sandboxtest) before keeping a changed unit file. Deliberately not set, because each would break jobs today: ProtectKernelTunables (fan control writes under /sys), RestrictNamespaces (network isolation uses unshare),
 # SystemCallFilter, PrivateDevices.
+# NoNewPrivileges is not set either, but not for sudo: no job uses sudo (the fan classes are root actions run by the helper after a signed approval, in the helper's own
+# unit, which does set it). It has not been tried with the sandbox test yet, so it may be switchable (docs/REVIEW.md, S6).
 # Also not set, found by running the jail inside a unit with these settings: ProtectHostname (its seccomp filter stops the jail from giving a job
 # its own host name) and ProtectKernelLogs (a /proc with hidden files cannot have a fresh /proc mounted inside the jail). The jail already
 # gives every job its own host name and process list, so both protections are covered where it matters.
