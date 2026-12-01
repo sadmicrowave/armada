@@ -145,7 +145,7 @@ class LocateFixture(AdminBase):
         self.answers = list(answers)
         self.tty = True
         keys = shown or {"192.0.2.31": {("ssh-ed25519", "IMPOSTOR")}, "192.0.2.32": self.KEY}            # the machine with the worker's NAME shows another key
-        with mock.patch("armada.rediscover.recorded_keys", return_value=self.KEY if recorded is None else recorded), \
+        with mock.patch("armada.rediscover.recorded_keys", return_value=self.KEY if recorded is None else recorded), mock.patch("armada.rediscover.record_keys") as self.record, \
              mock.patch("armada.rediscover.shown_keys", side_effect=lambda ip, port=22, run=None: keys.get(ip, set())), \
              mock.patch("armada.rediscover.resolve_mdns", return_value=None), mock.patch("armada.rediscover._arp", return_value={}), \
              mock.patch.object(self.discover, "local_networks", return_value=[("en0", __import__("ipaddress").IPv4Interface("192.0.2.5/24"))]), mock.patch.object(self.discover, "scan", return_value=(self.devs, [])):
@@ -158,6 +158,12 @@ class Locate(LocateFixture):
         self.assertEqual(code, 0, out + err)
         self.assertIn("192.0.2.32", out)
         self.assertIn('host = "192.0.2.32"  # was: worker.example', self.conf.read_text())
+
+    def test_the_proved_key_is_recorded_for_the_new_address(self):
+        code, out, err = self.locate()
+        self.assertEqual(code, 0, out + err)
+        ip, port, keys = self.record.call_args[0][:3]
+        self.assertEqual((ip, port, keys), ("192.0.2.32", 22, self.KEY))
 
     def test_saying_no_changes_nothing(self):
         code, out, _ = self.locate(answers=("n",))
@@ -177,6 +183,11 @@ class Locate(LocateFixture):
             code, out, _ = self.locate(shown=keys)
         self.assertEqual(code, 0)
         self.assertIn("is where its configuration says", out)
+
+
+    def test_saying_no_records_no_key(self):
+        self.locate(answers=("n",))
+        self.record.assert_not_called()
 
 
 class RememberingWhereTheWorkerAnswered(AdminBase):
