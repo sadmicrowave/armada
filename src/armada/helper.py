@@ -101,7 +101,12 @@ def handle(request_text, cfg, peer_uid, *, run=subprocess.run, now=time.time, ch
         if not (sandbox_check or (lambda: sandbox_enforced(run)))():                                   # before the job is used up: fixing the machine lets it run
             log(f"refused {jid}: this machine's systemd does not enforce the sandbox")
             return reply("refused", "this machine's systemd does not enforce the sandbox an action runs in (a container often does not), so root-level actions are refused here")
-        marker.write_text(json.dumps({"at": int(now()), "action": cls["action"], "argv": argv}))          # before it runs: a crash must not allow a second run
+        try:                                                                                              # before it runs: a crash must not allow a second run; O_EXCL so two connections cannot both claim it
+            fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return reply("refused", "this job has already been run by the helper; a job runs at most once")
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps({"at": int(now()), "action": cls["action"], "argv": argv}))
         timeout = int(action.get("timeout_s", 30))
         cmd = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", f"--unit=arm-action-{jid}",
                *[f"--property={p}" for p in actions.sandbox_properties(action, state_dir(cfg))], "--", *argv]
