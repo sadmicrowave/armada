@@ -39,8 +39,13 @@ class ProfileWithoutApproval(Base):
         self.assertEqual(self.status_of(), "ok")
         self.assertEqual(Path(self.runner.calls[0]["argv"][0]).name, "ls")                                  # it ran, with no approval given
 
+    def test_only_a_jail_that_hides_the_workers_files_counts_as_isolating(self):
+        self.assertFalse(jail_mod.Unshare(["--user", "--net"]).isolates)        # unshare cuts the network only: jobs still see approvals, signers and state
+        self.assertTrue(jail_mod.Unshare(["--user", "--net"]).ready())
+        self.assertTrue(jail_mod.Bwrap.isolates)
+
     def test_it_still_waits_for_approval_when_the_jail_is_not_ready_or_does_not_isolate(self):
-        for jail in (self.Jail(ready=False, isolates=True), self.Jail(ready=True, isolates=False), jail_mod.NoJail(), jail_mod.WindowsJobObject()):
+        for jail in (self.Jail(ready=False, isolates=True), self.Jail(ready=True, isolates=False), jail_mod.NoJail(), jail_mod.WindowsJobObject(), jail_mod.Unshare(["--user", "--net"])):
             self.worker_with("none", jail)
             self.assertEqual(self.status_of("profile-" + type(jail).__name__.lower()[:6] + str(id(jail) % 1000)), "awaiting_approval", type(jail).__name__)
 
