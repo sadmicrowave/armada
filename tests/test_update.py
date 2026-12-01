@@ -541,6 +541,17 @@ class Command(unittest.TestCase):
             self.assertEqual(update.main(["--bogus"]), 2)
         self.assertIn("usage", err.getvalue())
 
+    def test_remove_packages_is_a_dry_run_unless_yes_and_reads_the_installed_registry(self):
+        from unittest import mock
+        from armada import packages
+        root = Path(tempfile.mkdtemp())
+        (root / "registry.yaml").write_text("classes:\n  b:\n    packages: ['apt:tree']\n")
+        cfg = mock.Mock(path=lambda k: str(root / "registry.yaml" if k == "registry" else root))
+        for argv, confirm in ((["--remove-packages"], False), (["--remove-packages", "--yes"], True)):
+            with mock.patch.object(config, "load", return_value=cfg), mock.patch.object(packages.Packages, "remove_retired_packages", return_value=0) as m:
+                self.assertEqual(update.main(argv), 0)
+            self.assertEqual((m.call_args.args[0]["classes"]["b"]["packages"], m.call_args.kwargs["confirm"]), (["apt:tree"], confirm))
+
 
 if __name__ == "__main__":
     unittest.main()

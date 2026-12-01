@@ -80,7 +80,7 @@ It is built unprivileged on the first run, reused after, and stamped on every us
 time limit. An environment a job is using is never removed (each job holds a lock; the cleanup pass skips it and says so in the worker's log). Under disk pressure (free space below the reserve) the least recently
 used environments go first, then the file cache. A profile run builds the same environment, so an adopted class starts warm. apt packages are still installed for real, as root, when the registry is applied; what armada
 installed is written to `<state>/apt-manifest.json` (a package that was already on the machine is never listed). Apt packages left by classes that no longer exist are **reported** in the worker's log and
-`arm-admin workers` (name and size, with the command to remove them); this release never removes them. An older worker keeps its 7-day per-job folders and its root-installed npm and pip packages.
+`arm-admin workers` (name and size). `sudo arm-update --remove-packages` on the worker lists what it would remove (a dry run); add `--yes` to remove. It only touches packages in the manifest, keeps any a remaining class still lists or another installed package needs (it says which and why), and with no manifest removes nothing. An older worker keeps its 7-day per-job folders and its root-installed npm and pip packages.
 
 ## Repeat runs: only what changed is sent
 

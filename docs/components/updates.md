@@ -19,6 +19,7 @@ Your own job classes live in your private repository, separate from the project,
 |---|---|---|
 | `--rev <commit>` | a bare clone of `updates.source` kept on the server | the commit is on `updates.branch` (an unmerged or abandoned commit cannot be installed) |
 | `--verified` | the newest tag named `release-*` whose signature verifies | the tag is signed by a key in `<config>/allowed_signers`; unsigned or untrusted tags are skipped and said so |
+| `--remove-packages [--yes]` | the installed registry and `apt-manifest.json` | lists, or with `--yes` removes, apt packages armada installed for classes that no longer exist ([Packages](jobs.md#packages)) |
 | `--local` | a checkout you give it | used by the wizard and tests |
 
 The release is exported with `git archive`, so no `.git` folder, hook or config comes with it.
