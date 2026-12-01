@@ -600,6 +600,16 @@ class ServerTests(ServerTestsFixture):
         self.assertIn("--set server.worker_user=", steps)
         self.assertNotIn("registry.yaml", steps)
 
+    def test_the_hint_address_is_the_one_the_person_used_never_none(self):
+        from types import SimpleNamespace as NS
+        s = self.setup_obj(dry_run=False, address="198.51.100.7")
+        s.cfg = NS(server=NS(host=None))               # the worker's own configuration has no host
+        self.assertEqual(s.reach_host(), "198.51.100.7")
+        s.cfg = NS(server=NS(host="worker.example"))   # a configured host still wins
+        self.assertEqual(s.reach_host(), "worker.example")
+        s.cfg, s.address = NS(server=NS(host=None)), None
+        self.assertEqual(s.reach_host(), "<this computer>")
+
     def test_the_registry_is_not_installed_while_waiting_for_deploy_keys(self):
         self.h.replies["runuser -u armworker -- git ls-remote"] = Result(128, "Permission denied")
         self.setup_obj(dry_run=False).run_all()

@@ -122,7 +122,7 @@ class HappyPath(InstallBase):
         self.assertTrue(remote.startswith("sh -c "))
         self.assertIn("sudo -p", remote)                                    # the password is asked first, with a prompt that says what it is
         self.assertIn(f"-v; sudo -n true && touch {REMOTE}/.authenticated && sudo env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={REMOTE}/src python3 -m armada.setup server", remote)
-        for piece in ("--apply", "--no-banner", "--wait-for-keys 900", f"--answers {REMOTE}/answers.toml", f"--rev {'a' * 40}", f"--source {REMOTE}"):
+        for piece in ("--apply", "--no-banner", "--wait-for-keys 900", f"--answers {REMOTE}/answers.toml", f"--rev {'a' * 40}", f"--source {REMOTE}", f"--address {self.ssh.host}"):
             self.assertIn(piece, remote)
         # the keys went to GitHub with the right access, without anyone copying them
         adds = self.ran_local("gh repo deploy-key add")
