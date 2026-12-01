@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401
 
-ROOT = Path(__file__).resolve().parents[1] / "src" / "ct"
+ROOT = Path(__file__).resolve().parents[1] / "src" / "armada"
 WRITES = {"write_text", "write_bytes"}
 CHECKS = {"file_name_problem", "check_files"}
 NOT_JOB_NAMES = {("gitio.py", "_publish_files")}                    # writes the worker's own results/<id>.json (the id is checked by jobs.check_id), never a name a job chose

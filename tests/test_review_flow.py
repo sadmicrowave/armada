@@ -13,14 +13,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401
-from ct import config, refusals, sched  # noqa: E402
-from ct.client import cli, place, review_flow as rf  # noqa: E402
-from ct.client.repo import ClientRepos  # noqa: E402
+from armada import config, refusals, sched  # noqa: E402
+from armada.client import cli, place, review_flow as rf  # noqa: E402
+from armada.client.repo import ClientRepos  # noqa: E402
 from offload_support import OffloadFixture  # noqa: E402
 
 NOW = 1_800_000_000
 DAY = 86400
-OWN = ("ct-run", "homect")
+OWN = ("arm-run", "homect")
 REG_OK = {"profile_time": {"factor": 1.0, "margin": 3}, "cache": {"version": 1}, "classes": {}}
 
 
@@ -176,7 +176,7 @@ class Plan(Base):
         self.assertEqual(p.items[0].have, ["a"])
 
     def test_workers_that_cannot_be_asked_are_kept_with_their_reason_never_dropped(self):
-        p = self.plan([rec()], [target("a"), target("off", "offline", "connection refused"), target("old", "old", "run ct-admin apply")])
+        p = self.plan([rec()], [target("a"), target("off", "offline", "connection refused"), target("old", "old", "run arm-admin apply")])
         self.assertEqual(p.items[0].ready, ["a"])
         self.assertEqual({w: s for w, s, _ in p.items[0].held}, {"off": "offline", "old": "old"})
 
@@ -192,7 +192,7 @@ class Plan(Base):
         self.assertIn("too much memory", p.items[0].held[0][2])
 
     def test_unsafe_commands_are_never_offered_even_if_they_reach_the_list(self):
-        for ex in ("git push origin main", "curl https://x.example/a", "sudo systemctl restart x", "deploy --token abc123", "npm install", "ct-run submit x"):
+        for ex in ("git push origin main", "curl https://x.example/a", "sudo systemctl restart x", "deploy --token abc123", "npm install", "arm-run submit x"):
             p = self.plan([rec(shape=ex.split()[0], example=ex)], [target("a")])
             self.assertEqual((ex, p.items), (ex, []))
             self.assertTrue(p.skipped, ex)
@@ -239,7 +239,7 @@ class Flow(Base):
         recs = [rec(), rec(shape="make lint", example="make lint")]
         res, text = self.run_flow(recs, [target("a"), target("old", "old", "runs an older release that cannot take the recipe")], fl, "", "")
         self.assertEqual(text.count("older release"), 1)
-        self.assertIn("ct-admin apply --worker old", text)
+        self.assertIn("arm-admin apply --worker old", text)
 
     def test_the_same_list_is_said_without_a_terminal(self):
         fl = FakeFleet()
@@ -263,7 +263,7 @@ class Flow(Base):
         fl = FakeFleet(results={})
         res, text = self.run_flow([rec()], [target("a")], fl, "y")
         self.assertEqual(res[0].outcomes[0].status, "no-result")
-        self.assertIn("ct-run result profile-a --wait", text)
+        self.assertIn("arm-run result profile-a --wait", text)
 
     def test_ran_out_of_time_is_not_a_no_fit(self):
         r = {"status": "ok", "profile": {"verdict": "needs-longer", "reasons": ["did not finish in 90 s"], "next_limit_s": 180}}
@@ -275,7 +275,7 @@ class Flow(Base):
         fl = FakeFleet(results={"a": fits("x")}, adopt={"a": "manual"})
         res, text = self.run_flow([rec()], [target("a")], fl, "y")
         self.assertEqual(res[0].outcomes[0].status, "profiled")
-        self.assertIn("ct-admin adopt profile-a", text)
+        self.assertIn("arm-admin adopt profile-a", text)
 
     def test_no_is_remembered_and_nothing_is_sent(self):
         fl = FakeFleet()
@@ -349,19 +349,19 @@ class NoTerminal(Base):
         with redirect_stdout(out), redirect_stderr(err):
             res = rf.review([rec()], [target("a")], fl, self.answers, ask=lambda p: asked.append(p), is_tty=lambda: False, own_tools=OWN, now=NOW, ask_again_days=30, folder_of=lambda r: None)
         self.assertEqual((res, fl.calls, asked), ([], [], []))
-        self.assertIn("ct-run offload profile", out.getvalue() + err.getvalue())
+        self.assertIn("arm-run offload profile", out.getvalue() + err.getvalue())
         self.assertIn("scripts/t test_a test_b", out.getvalue() + err.getvalue())
         self.assertFalse((self.home / rf.ANSWERS_FILE).exists())
 
 
 class Command(unittest.TestCase):
-    """`ct-run offload review` itself: the same entry the person types."""
+    """`arm-run offload review` itself: the same entry the person types."""
 
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
         cfg_path = self.home / "c.toml"
         cfg_path.write_text('[identity]\nname = "homect"\n[server]\nhost = "h.example"\nadmin_user = "agent"\n')
-        self.cfg = config.load(str(cfg_path), env={"CT_CONFIG": ""})
+        self.cfg = config.load(str(cfg_path), env={"ARM_CONFIG": ""})
         self.fleet = FakeFleet(results={"a": fits("x")})
         self.ctx = cli.Context(ClientRepos(self.home / "q", self.home / "r", "x", "y"), product="homect", own_tools=OWN, home=self.home, clock=lambda: NOW,
                                host_load=lambda: {"load": 0.1, "cores": 4, "ratio": 0.03}, is_tty=lambda: False)
@@ -384,7 +384,7 @@ class Command(unittest.TestCase):
         code, text = self.run_main()
         self.assertEqual(code, 0)
         self.assertEqual(self.fleet.calls, [])
-        self.assertIn("ct-run offload profile", text)
+        self.assertIn("arm-run offload profile", text)
 
     def test_at_a_terminal_a_yes_registers_the_class(self):
         code, text = self.run_main(tty=True, given=("y", ""))
@@ -402,11 +402,11 @@ class Command(unittest.TestCase):
     def test_forgetting_a_number_that_is_not_there_says_so_and_fails(self):
         code, text = self.run_main("--forget", "7")
         self.assertEqual(code, 2)
-        self.assertIn("ct-run offload review --declined", text)
+        self.assertIn("arm-run offload review --declined", text)
 
 
 class AtTheEndOfSetup(unittest.TestCase):
-    """`ct-setup install` offers the same flow once; a no changes nothing and says how to come back."""
+    """`arm-setup install` offers the same flow once; a no changes nothing and says how to come back."""
 
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
@@ -415,7 +415,7 @@ class AtTheEndOfSetup(unittest.TestCase):
         (self.home / "command-log.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
         p = self.home / "c.toml"
         p.write_text(f'[identity]\nname = "homect"\n[server]\nhost = "h.example"\nadmin_user = "agent"\n[paths]\nclient_home = "{self.home}"\n')
-        self.cfg = config.load(str(p), env={"CT_CONFIG": ""})
+        self.cfg = config.load(str(p), env={"ARM_CONFIG": ""})
 
     def run_it(self, answer):
         class Tty(io.StringIO):
@@ -434,11 +434,11 @@ class AtTheEndOfSetup(unittest.TestCase):
     def test_no_changes_nothing_and_says_how_to_come_back(self):
         calls, text = self.run_it("n")
         self.assertEqual(calls, [])
-        self.assertIn("ct-run offload review", text)
+        self.assertIn("arm-run offload review", text)
 
 
 class LiveEndToEnd(OffloadFixture):
-    """The live fleet against a real queue repository and a real worker fixture: the run it sends is the one `ct-run offload profile` would send."""
+    """The live fleet against a real queue repository and a real worker fixture: the run it sends is the one `arm-run offload profile` would send."""
 
     def test_the_run_it_sends_is_a_real_profile_run_that_waits_for_approval_then_returns_a_result(self):
         proj = self.tmp / "proj"
@@ -470,7 +470,7 @@ class LiveEndToEnd(OffloadFixture):
             with self.assertRaises(rf.Failed):
                 fleet.profile("x", rf.Job("x", ["/bin/true"], None, 5.0, "other"))
 
-    def test_the_unattended_worker_needs_no_approval_and_a_waiting_one_asks_ct_admin(self):
+    def test_the_unattended_worker_needs_no_approval_and_a_waiting_one_asks_arm_admin(self):
         calls = []
         self.ctx.run_admin = lambda args: calls.append(args) or 0
         fleet = rf.LiveFleet(self.ctx, None)
@@ -524,13 +524,13 @@ class Real(unittest.TestCase):
                 return json.loads((d / "registry.json").read_text())
         cfgp = d / "w.toml"
         cfgp.write_text('[identity]\nname = "wrk"\n[server]\nhost = "wrk.example"\nadmin_user = "agent"\n[transport]\nkind = "direct"\n')
-        v = place.view_of("wrk", config.load(str(cfgp), env={"CT_CONFIG": ""}), R(), now=NOW)
+        v = place.view_of("wrk", config.load(str(cfgp), env={"ARM_CONFIG": ""}), R(), now=NOW)
         self.assertEqual(rf.worker_state(v)[0], "ready")
         (d / "registry.json").write_text(json.dumps({"classes": {}}))
-        self.assertEqual(rf.worker_state(place.view_of("wrk", config.load(str(cfgp), env={"CT_CONFIG": ""}), R(), now=NOW))[0], "old")
+        self.assertEqual(rf.worker_state(place.view_of("wrk", config.load(str(cfgp), env={"ARM_CONFIG": ""}), R(), now=NOW))[0], "old")
 
     def test_the_keys_that_mark_a_current_worker_are_ones_the_worker_really_publishes(self):
-        src = (Path(__file__).resolve().parents[1] / "src" / "ct" / "worker.py").read_text()
+        src = (Path(__file__).resolve().parents[1] / "src" / "armada" / "worker.py").read_text()
         for key in rf.RELEASE_KEYS:
             self.assertIn(f'"{key}"', src, key)
 

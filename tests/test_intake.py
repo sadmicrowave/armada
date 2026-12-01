@@ -13,7 +13,7 @@ from unittest import mock
 
 import support  # noqa: F401
 
-from ct import intake, mailshell
+from armada import intake, mailshell
 
 Usage = namedtuple("Usage", "total used free")
 GB = 1e9
@@ -48,8 +48,8 @@ class ReceiveGuard(unittest.TestCase):
     def run_receive(self, usage, env=None, git_ok=True):
         err = io.StringIO()
         ran = mock.Mock(stdout=mock.Mock(fileno=lambda: 5), wait=lambda: 0 if git_ok else 1)
-        with mock.patch("sys.stderr", err), mock.patch("ct.mailshell.subprocess.Popen", return_value=ran) as run, mock.patch("ct.mailshell.os.read", return_value=b""), mock.patch("ct.mailshell.os.write"), mock.patch("ct.mailshell.mem_available_mb", return_value=64000.0):
-            rc = mailshell._receive(["git-receive-pack", "/x/queue.git"], env or {"CT_MAILBOX": "/x"}, "/x", usage=lambda p: usage)
+        with mock.patch("sys.stderr", err), mock.patch("armada.mailshell.subprocess.Popen", return_value=ran) as run, mock.patch("armada.mailshell.os.read", return_value=b""), mock.patch("armada.mailshell.os.write"), mock.patch("armada.mailshell.mem_available_mb", return_value=64000.0):
+            rc = mailshell._receive(["git-receive-pack", "/x/queue.git"], env or {"ARM_MAILBOX": "/x"}, "/x", usage=lambda p: usage)
         return rc, err.getvalue(), run
 
     def test_a_full_disk_refuses_before_git_runs_and_says_the_command(self):
@@ -69,21 +69,21 @@ class ReceiveGuard(unittest.TestCase):
     def test_git_saying_too_big_adds_the_plain_words_even_when_split_between_reads_and_exit_zero(self):
         err = io.StringIO()
         ran = mock.Mock(stdout=mock.Mock(fileno=lambda: 5), wait=lambda: 0)
-        with mock.patch("sys.stderr", err), mock.patch("ct.mailshell.subprocess.Popen", return_value=ran), mock.patch("ct.mailshell.mem_available_mb", return_value=64000.0), \
-                mock.patch("ct.mailshell.os.read", side_effect=[b"fatal: pack exceeds maxi", b"mum allowed size", b""]), mock.patch("ct.mailshell.os.write") as wrote:
-            mailshell._receive(["git-receive-pack", "/x/queue.git"], {"CT_MAILBOX": "/x"}, "/x", usage=lambda p: Usage(500 * GB, 100 * GB, 400 * GB))
+        with mock.patch("sys.stderr", err), mock.patch("armada.mailshell.subprocess.Popen", return_value=ran), mock.patch("armada.mailshell.mem_available_mb", return_value=64000.0), \
+                mock.patch("armada.mailshell.os.read", side_effect=[b"fatal: pack exceeds maxi", b"mum allowed size", b""]), mock.patch("armada.mailshell.os.write") as wrote:
+            mailshell._receive(["git-receive-pack", "/x/queue.git"], {"ARM_MAILBOX": "/x"}, "/x", usage=lambda p: Usage(500 * GB, 100 * GB, 400 * GB))
         self.assertIn("this push is over the 1024 MB", err.getvalue())
         self.assertEqual(b"".join(c.args[1] for c in wrote.call_args_list), b"fatal: pack exceeds maximum allowed size")      # git's own words pass through unchanged
 
     def test_an_unreadable_disk_does_not_block(self):
-        with mock.patch("ct.mailshell.subprocess.Popen", return_value=mock.Mock(stdout=mock.Mock(fileno=lambda: 5), wait=lambda: 0)) as run, mock.patch("ct.mailshell.os.read", return_value=b""):
-            self.assertEqual(mailshell._receive(["git-receive-pack", "/x/queue.git"], {"CT_MAILBOX": "/x"}, "/x", usage=mock.Mock(side_effect=OSError)), 0)
+        with mock.patch("armada.mailshell.subprocess.Popen", return_value=mock.Mock(stdout=mock.Mock(fileno=lambda: 5), wait=lambda: 0)) as run, mock.patch("armada.mailshell.os.read", return_value=b""):
+            self.assertEqual(mailshell._receive(["git-receive-pack", "/x/queue.git"], {"ARM_MAILBOX": "/x"}, "/x", usage=mock.Mock(side_effect=OSError)), 0)
         self.assertNotIn("GIT_CONFIG_KEY_1", run.call_args.kwargs["env"])
 
     def test_the_owner_ceiling_comes_from_the_launcher_on_windows_and_the_configuration_elsewhere(self):
-        self.assertEqual(mailshell.owner_ceiling({"CT_MAX_JOB_MB": "300", "CT_MAILBOX": "C:/x"}), 300)
-        self.assertIsNone(mailshell.owner_ceiling({"CT_MAILBOX": "C:/x"}))                          # a launcher that says nothing: automatic, the configuration is never opened
-        self.assertIsNone(mailshell.owner_ceiling({"CT_MAX_JOB_MB": "not a number"}))
+        self.assertEqual(mailshell.owner_ceiling({"ARM_MAX_JOB_MB": "300", "ARM_MAILBOX": "C:/x"}), 300)
+        self.assertIsNone(mailshell.owner_ceiling({"ARM_MAILBOX": "C:/x"}))                          # a launcher that says nothing: automatic, the configuration is never opened
+        self.assertIsNone(mailshell.owner_ceiling({"ARM_MAX_JOB_MB": "not a number"}))
 
 
 @unittest.skipUnless(os.path.exists("/usr/bin/git-receive-pack") and shutil.which("git"), "needs git's receive-pack in /usr/bin")
@@ -100,8 +100,8 @@ class RealGitPush(unittest.TestCase):
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.client)], check=True)
         ssh = self.tmp / "fakessh"
         shell = self.tmp / "shell.py"                                                                  # the mailbox shell, on a disk that has room (this computer's own disk must not decide the test)
-        shell.write_text("import shutil, sys\nfrom collections import namedtuple\nU = namedtuple('U', 'total used free')\nshutil.disk_usage = lambda p: U(500e9, 100e9, 400e9)\nfrom ct import mailshell\nsys.exit(mailshell.main())\n")
-        ssh.write_text(f'#!/bin/sh\nshift\nSSH_ORIGINAL_COMMAND="$*" CT_MAILBOX="{self.box}" CT_MAX_JOB_MB="${{FAKE_CEILING_MB:-}}" PYTHONPATH="{Path(mailshell.__file__).parents[1]}" exec "{sys.executable}" "{shell}"\n')
+        shell.write_text("import shutil, sys\nfrom collections import namedtuple\nU = namedtuple('U', 'total used free')\nshutil.disk_usage = lambda p: U(500e9, 100e9, 400e9)\nfrom armada import mailshell\nsys.exit(mailshell.main())\n")
+        ssh.write_text(f'#!/bin/sh\nshift\nSSH_ORIGINAL_COMMAND="$*" ARM_MAILBOX="{self.box}" ARM_MAX_JOB_MB="${{FAKE_CEILING_MB:-}}" PYTHONPATH="{Path(mailshell.__file__).parents[1]}" exec "{sys.executable}" "{shell}"\n')
         ssh.chmod(0o755)
         self.env = {**os.environ, "GIT_SSH_COMMAND": str(ssh), "GIT_AUTHOR_NAME": "x", "GIT_AUTHOR_EMAIL": "x@x", "GIT_COMMITTER_NAME": "x", "GIT_COMMITTER_EMAIL": "x@x"}
 

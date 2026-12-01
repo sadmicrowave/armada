@@ -1,5 +1,5 @@
 """Shared environments on a worker (design: docs/design/WORKSPACE-JOBS.md, "Environment lifecycle"): one per package-set hash, a last-used stamp, removal after packages.keep_days
-unused, never one in use, rebuilt on the next use, and a manifest of the apt packages tenta itself installed. The clock, free space and locks are pinned: nothing here depends on the host."""
+unused, never one in use, rebuilt on the next use, and a manifest of the apt packages armada itself installed. The clock, free space and locks are pinned: nothing here depends on the host."""
 import json
 import subprocess
 import sys
@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401  (points HOME at a throwaway folder)
-from ct import envs, packages, refusals  # noqa: E402
+from armada import envs, packages, refusals  # noqa: E402
 
 DAY = 86400
 
@@ -170,7 +170,7 @@ class Rebuild(unittest.TestCase):
         self.assertIn("`lint`", text)
         self.assertIn("removed after 31 unused days and cannot be rebuilt now", text)
         self.assertIn("ENOTFOUND", text)                                                       # the real error text
-        from ct import cards
+        from armada import cards
         self.assertEqual(text.count("`"), 2)                                                   # only the class name: the tool's own quoting is not turned into a command chip by the cards
         self.assertEqual(cards.code_spans(text).count("`"), 2)                                 # and the cards find no command in the tool's words to cut out of the sentence
         self.assertIn("reach the package servers", text)
@@ -237,7 +237,7 @@ class AptManifest(unittest.TestCase):
             return done(argv, rc=0 if argv[-1] in installed else 1)
         return Fake({("dpkg", "-s"): dpkg, ("dpkg-query",): lambda a, k: done(a, out="2048\n")})
 
-    def test_the_manifest_lists_only_what_tenta_installed(self):
+    def test_the_manifest_lists_only_what_armada_installed(self):
         p, _, root = make(run=self.installer(preinstalled=["git"]))
         ran = []
 
@@ -246,10 +246,10 @@ class AptManifest(unittest.TestCase):
             return done(cmd)
         self.assertEqual(p.install_registry_packages({"classes": {"a": {"packages": ["apt:git", "apt:jq"]}}}, run_root=root_run), 0)
         listed = json.loads((root / "apt-manifest.json").read_text())["packages"]
-        self.assertEqual(sorted(listed), ["jq"])                                             # git was there before tenta: never listed
+        self.assertEqual(sorted(listed), ["jq"])                                             # git was there before armada: never listed
         self.assertEqual(listed["jq"]["classes"], ["a"])
 
-    def test_a_second_class_asking_for_a_tenta_installed_package_is_recorded_too(self):
+    def test_a_second_class_asking_for_a_armada_installed_package_is_recorded_too(self):
         p, _, root = make(run=self.installer(preinstalled=[]))
         p.install_registry_packages({"classes": {"a": {"packages": ["apt:jq"]}}}, run_root=lambda c: done(c))
         p._run = self.installer(preinstalled=["jq"])

@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ct import config, packages  # noqa: E402
+from armada import config, packages  # noqa: E402
 from support import REGISTRY, Base  # noqa: E402
 
 DAY = 86400
@@ -170,7 +170,7 @@ class Housekeeping(EnvBase):
         self.lint("job-1")
         (self.pk.envs.path(self.pk.envs.keys()[0]) / "blob").write_bytes(b"x" * 3_000_000)
         self.settings.disk_reserve = True
-        with mock.patch("ct.worker.plat.disk_free_gb", return_value=0.5), mock.patch.object(self.w, "disk_reserve_gb", return_value=0.502):
+        with mock.patch("armada.worker.plat.disk_free_gb", return_value=0.5), mock.patch.object(self.w, "disk_reserve_gb", return_value=0.502):
             rep = self.w.prune_envs()
         self.assertEqual(rep.removed, [])                                              # not old: the backstop, not the age rule, removed it
         self.assertEqual(self.pk.envs.keys(), [])
@@ -185,7 +185,7 @@ class Housekeeping(EnvBase):
         self.assertIn("(tree, 1.5 MB)", said[0])
         self.assertIn("only reports them", said[0])
 
-    def test_the_worker_publishes_its_environments_for_ct_admin_workers(self):
+    def test_the_worker_publishes_its_environments_for_arm_admin_workers(self):
         self.lint("job-1")
         info = self.w.environments_info()
         self.assertEqual((info["count"], info["keep_days"], info["apt_left"]), (1, 30, 0))

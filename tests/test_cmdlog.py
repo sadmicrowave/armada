@@ -11,8 +11,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401  (points HOME at a throwaway folder)
-from ct.client import cli, cmdlog  # noqa: E402
-from ct.client.repo import ClientRepos  # noqa: E402
+from armada.client import cli, cmdlog  # noqa: E402
+from armada.client.repo import ClientRepos  # noqa: E402
 
 
 def ev(cmd, tid="t1", tool="Bash"):
@@ -25,7 +25,7 @@ IDLE = lambda: {"load": 0.1, "cores": 4, "ratio": 0.03}   # a computer that is n
 class Log(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
-        self.log = cmdlog.CommandLog(self.home, own_tools=("ct-run", "homect"))
+        self.log = cmdlog.CommandLog(self.home, own_tools=("arm-run", "homect"))
 
     def run_cmd(self, cmd, secs, tid):
         self.log.hook("pre", ev(cmd, tid), now=1000.0)
@@ -77,9 +77,9 @@ class Log(unittest.TestCase):
         self.assertIsNone(cmdlog.classify("   "))
 
     def test_this_installs_own_commands_are_never_candidates(self):
-        self.assertEqual(self.log.rank(records=[{"cmd": "ct-run submit echo", "secs": 99}] * 3), [])
+        self.assertEqual(self.log.rank(records=[{"cmd": "arm-run submit echo", "secs": 99}] * 3), [])
         self.assertEqual(cmdlog.classify("homect status", own_tools=("homect",))[2], cmdlog.OWN)
-        self.assertEqual(cmdlog.classify("ct-run jobs", own_tools=("ct-run",))[2], cmdlog.OWN)
+        self.assertEqual(cmdlog.classify("arm-run jobs", own_tools=("arm-run",))[2], cmdlog.OWN)
 
     def test_ranking_by_count_with_the_filters(self):
         for i in range(3):
@@ -124,9 +124,9 @@ def time_now():
 class Command(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
-        self.ctx = cli.Context(ClientRepos(self.home / "q", self.home / "r", "x", "y"), product="homect", own_tools=("ct-run", "homect"), home=self.home, host_load=IDLE)   # never the real load: a busy CI machine would change the output
+        self.ctx = cli.Context(ClientRepos(self.home / "q", self.home / "r", "x", "y"), product="homect", own_tools=("arm-run", "homect"), home=self.home, host_load=IDLE)   # never the real load: a busy CI machine would change the output
         self.cfg = type("C", (), {"paths": type("P", (), {"client_home": str(self.home)})()})()
-        self.env = mock.patch.dict(os.environ, {"CT_COLOR": "never"})
+        self.env = mock.patch.dict(os.environ, {"ARM_COLOR": "never"})
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -245,7 +245,7 @@ class BusyHost(unittest.TestCase):
 class RungsShown(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
-        self.ctx = cli.Context(ClientRepos(self.home / "q", self.home / "r", "x", "y"), product="homect", own_tools=("ct-run", "homect"), home=self.home, host_load=IDLE)   # never the real load: a busy CI machine would change the output
+        self.ctx = cli.Context(ClientRepos(self.home / "q", self.home / "r", "x", "y"), product="homect", own_tools=("arm-run", "homect"), home=self.home, host_load=IDLE)   # never the real load: a busy CI machine would change the output
         self.cfg = type("C", (), {"paths": type("P", (), {"client_home": str(self.home)})()})()
         log = cmdlog.CommandLog(self.home)
         for i in range(3):
@@ -254,7 +254,7 @@ class RungsShown(unittest.TestCase):
 
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"CT_COLOR": "never"}), redirect_stdout(out), redirect_stderr(err):
+        with mock.patch.dict(os.environ, {"ARM_COLOR": "never"}), redirect_stdout(out), redirect_stderr(err):
             code = cli.main(list(args), ctx=self.ctx, cfg=self.cfg)
         return code, out.getvalue(), err.getvalue()
 
@@ -330,12 +330,12 @@ class Measure(unittest.TestCase):
 class MeasureCommand(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
-        self.ctx = cli.Context(ClientRepos(self.home / "q", self.home / "r", "x", "y"), product="homect", own_tools=("ct-run", "homect"), home=self.home, host_load=IDLE)   # never the real load: a busy CI machine would change the output
+        self.ctx = cli.Context(ClientRepos(self.home / "q", self.home / "r", "x", "y"), product="homect", own_tools=("arm-run", "homect"), home=self.home, host_load=IDLE)   # never the real load: a busy CI machine would change the output
         self.cfg = type("C", (), {"paths": type("P", (), {"client_home": str(self.home)})()})()
 
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"CT_COLOR": "never"}), redirect_stdout(out), redirect_stderr(err):
+        with mock.patch.dict(os.environ, {"ARM_COLOR": "never"}), redirect_stdout(out), redirect_stderr(err):
             code = cli.main(list(args), ctx=self.ctx, cfg=self.cfg)
         return code, out.getvalue(), err.getvalue()
 
@@ -385,7 +385,7 @@ class CompoundCommands(unittest.TestCase):
         self.assertEqual(self.real("scripts/t test_admin test_update test_docs 2>&1 | tail -6"), "scripts/t")
         self.assertEqual(self.real('scripts/t test_docs 2>&1 | grep -B2 -A8 "^FAIL" | head -20'), "scripts/t")
         self.assertEqual(self.real('(scripts/e2e-orbstack --fresh > /tmp/o.out 2>&1; echo "EXIT $?" >> /tmp/o.out)'), "scripts/e2e-orbstack --fresh")
-        self.assertEqual(self.real("(CT_E2E_SCENARIO=direct CT_E2E_MACHINE=m scripts/e2e-orbstack --fresh > /tmp/o.out 2>&1; echo \"exit $?\" >> /tmp/o.out)"),
+        self.assertEqual(self.real("(ARM_E2E_SCENARIO=direct ARM_E2E_MACHINE=m scripts/e2e-orbstack --fresh > /tmp/o.out 2>&1; echo \"exit $?\" >> /tmp/o.out)"),
                          "scripts/e2e-orbstack --fresh")
         self.assertEqual(self.real(": > /tmp/o.out && (scripts/e2e-orbstack --fresh >> /tmp/o.out 2>&1; echo \"run-ended $?\" >> /tmp/o.out)"),
                          "scripts/e2e-orbstack --fresh")
@@ -459,7 +459,7 @@ class CompoundCommands(unittest.TestCase):
         self.assertEqual(cmdlog.shape("/srv/acme-private/scripts/t x --snapshot")[1], "scripts/t --snapshot")
         self.assertEqual(cmdlog.shape("/opt/acme-private/run.sh --out=/tmp/x")[1], "run.sh --out")
         self.assertEqual(cmdlog.shape("/usr/bin/python3 -m pytest")[1], "python3 -m pytest")
-        self.assertEqual(cmdlog.shape("~/.ct-venv/bin/python -m unittest")[1], "python -m unittest")
+        self.assertEqual(cmdlog.shape("~/.arm-venv/bin/python -m unittest")[1], "python -m unittest")
 
     def test_the_whole_rows_time_counts_for_the_one_real_command(self):
         log = cmdlog.CommandLog(Path(tempfile.mkdtemp()))

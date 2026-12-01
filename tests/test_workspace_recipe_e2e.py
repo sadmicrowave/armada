@@ -1,4 +1,4 @@
-"""Workspace recipe through the real `ct-run` commands (fake worker and queue): several command kinds on git and non-git folders, the proposal that never installs
+"""Workspace recipe through the real `arm-run` commands (fake worker and queue): several command kinds on git and non-git folders, the proposal that never installs
 on its own, the saved recipe reaching the adopted class, and the refusal of an empty selection."""
 import json
 import os

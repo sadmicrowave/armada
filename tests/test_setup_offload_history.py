@@ -1,5 +1,5 @@
 """Slice 7b of theme/offload-value: a new install shows value right away.
-`ct-run offload import` reads this computer's own past commands ONCE from shell history (zsh, bash, fish), locally, and records only the command lines (shapes are what any screen prints).
+`arm-run offload import` reads this computer's own past commands ONCE from shell history (zsh, bash, fish), locally, and records only the command lines (shapes are what any screen prints).
 The first release assumes no AI model use: the coding assistant's hooks and transcripts live on the parked branch feat/assistant-hooks-and-transcripts.
 Every test uses a temporary home: nothing here ever reads or writes the real shell history."""
 import io
@@ -16,14 +16,14 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401  (points HOME at a throwaway folder)
-from ct import config, refusals  # noqa: E402
-from ct.client import cli, cmdlog, histimport  # noqa: E402
-from ct.client.repo import ClientRepos  # noqa: E402
+from armada import config, refusals  # noqa: E402
+from armada.client import cli, cmdlog, histimport  # noqa: E402
+from armada.client.repo import ClientRepos  # noqa: E402
 
 NOW = 1_800_000_000
 DAY = 86400
 IDLE = lambda: {"load": 0.1, "cores": 4, "ratio": 0.03}
-OWN = ("ct-run", "homect")
+OWN = ("arm-run", "homect")
 
 
 class Base(unittest.TestCase):
@@ -200,21 +200,21 @@ class Recording(Base):
         recs = [{"ts": NOW - 5 * DAY + i, "cmd": "scripts/t a", "secs": 60.0, "cwd": "/x", "src": "zsh", "id": f"i{i}"} for i in range(30)]
         r = self.log.review(recs, now=NOW)
         err = io.StringIO()
-        with mock.patch.dict(os.environ, {"CT_COLOR": "never"}):
+        with mock.patch.dict(os.environ, {"ARM_COLOR": "never"}):
             cli.show_review(r, self.log, "homect", err, io.StringIO())
         self.assertRegex(err.getvalue(), r"30 of those runs .*from your past history")
         self.assertNotIn("transcript", err.getvalue())
         r2 = self.log.review([{**x, "src": None} for x in recs], now=NOW)
         err2 = io.StringIO()
-        with mock.patch.dict(os.environ, {"CT_COLOR": "never"}):
+        with mock.patch.dict(os.environ, {"ARM_COLOR": "never"}):
             cli.show_review(r2, self.log, "homect", err2, io.StringIO())
         self.assertNotIn("past history", err2.getvalue())
 
     def test_an_empty_log_points_at_the_import_and_never_at_an_assistant(self):
         err = io.StringIO()
-        with mock.patch.dict(os.environ, {"CT_COLOR": "never"}):
+        with mock.patch.dict(os.environ, {"ARM_COLOR": "never"}):
             cli.show_review(self.log.review([], now=NOW), self.log, "homect", err, io.StringIO())
-        self.assertIn("ct-run offload import", err.getvalue())
+        self.assertIn("arm-run offload import", err.getvalue())
 
     def test_the_settings_exist_with_the_agreed_defaults(self):
         spec = config.SCHEMA["offload"]
@@ -225,7 +225,7 @@ class ImportCli(Base):
     def setUp(self):
         super().setUp()
         self.ctx = cli.Context(ClientRepos(self.tmp / "q", self.tmp / "r", "x", "y"), product="homect", own_tools=OWN, home=self.state, host_load=IDLE, clock=lambda: NOW, user_home=self.tmp)
-        self.env = mock.patch.dict(os.environ, {"CT_COLOR": "never"})
+        self.env = mock.patch.dict(os.environ, {"ARM_COLOR": "never"})
         self.env.start()
         self.addCleanup(self.env.stop)
         for k in ("ZDOTDIR", "XDG_DATA_HOME"):
@@ -268,7 +268,7 @@ class ImportCli(Base):
         code, text, asked = self.run_cli(tty=False)
         self.assertEqual(asked, [])
         self.assertFalse(self.log.path.exists())
-        self.assertIn("ct-run offload import", text)
+        self.assertIn("arm-run offload import", text)
         self.assertNotIn(str(self.tmp / ".zsh_history"), text)             # not even counted
 
     def test_running_it_again_adds_nothing_and_says_so(self):
@@ -322,7 +322,7 @@ class ImportCli(Base):
 
 
 class SetupOffer(Base):
-    """The end of `ct-setup install`: one offer, only while the log has too little in it."""
+    """The end of `arm-setup install`: one offer, only while the log has too little in it."""
 
     def cfg(self):
         P = type("P", (), {"client_home": str(self.state)})()
@@ -337,7 +337,7 @@ class SetupOffer(Base):
             return given.pop(0) if given else "n"
         s = io.StringIO()
         s.isatty = lambda: True
-        with mock.patch.dict(os.environ, {"CT_COLOR": "never"}):
+        with mock.patch.dict(os.environ, {"ARM_COLOR": "never"}):
             for k in ("ZDOTDIR", "XDG_DATA_HOME"):
                 os.environ.pop(k, None)
             cli.after_install_review(self.cfg(), stream=s, host_load=IDLE, now=NOW, ask=ask, user_home=self.tmp)
@@ -358,7 +358,7 @@ class SetupOffer(Base):
         self.history()
         text, asked = self.go(["n"])
         self.assertFalse(self.log.path.exists())
-        self.assertIn("ct-run offload import", text)
+        self.assertIn("arm-run offload import", text)
 
     def test_with_no_history_at_all_nothing_is_asked(self):
         text, asked = self.go([])

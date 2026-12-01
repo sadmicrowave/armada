@@ -1,4 +1,4 @@
-"""F4: the worker's own record of every job the Direct mailbox key sent (src/ct/received.py, `ct-worker received`, `ct-admin received`)."""
+"""F4: the worker's own record of every job the Direct mailbox key sent (src/armada/received.py, `arm-worker received`, `arm-admin received`)."""
 import io
 import json
 import sys
@@ -8,7 +8,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ct import cli, received, render, worker  # noqa: E402
+from armada import cli, received, render, worker  # noqa: E402
 from support import Base, sh  # noqa: E402
 from test_worker_approvals_b import ProfileWithoutApproval as PWA  # noqa: E402
 
@@ -101,7 +101,7 @@ class TheRecordSaysWhenNoOneApproved(DirectBase):
 
 class OneKeyPerWorker(unittest.TestCase):
     def test_each_worker_has_its_own_mailbox_key_path_so_a_stolen_key_reaches_one_worker(self):
-        from ct import config, transport
+        from armada import config, transport
         a, b = (config.validate({"transport": {"kind": "direct"}, "paths": {"client_home": f"/h/workers/{n}"}})[0] for n in ("w1", "w2"))
         ka, kb = (transport.Direct().client_key(config.Config(c) if hasattr(config, "Config") else _Cfg(c)) for c in (a, b))
         self.assertNotEqual(ka, kb)
