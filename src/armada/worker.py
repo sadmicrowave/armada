@@ -671,20 +671,24 @@ class Worker:
                                                          sensors=self.sensors, require_netns=self.s.require_netns, jail=self.jail)
         shaped, shape_note = results.shape_output(cls, out, self.limits["output_max_chars"])
         summarised = st == "error" and not cls.get("output_keys") and bool(out)
+        allow, tokens = set(cls.get("output_allow") or []), guard.canary_tokens(self.state)
+        scan = lambda text: guard.scan(text, allow=allow, hostname=self.hostname, canary_tokens=tokens)   # noqa: E731
+        full_hits = scan(out) if summarised else []          # a failed command's FULL output is judged by every rule before it is kept or served (the summary is only what is sent)
         if summarised:
-            self.keeper.keep(jid, out)                       # a failed command: send back only its error messages, not the stack traces
+            if not full_hits:
+                self.keeper.keep(jid, out)                   # a failed command: send back only its error messages, not the stack traces; the full text is kept only once the guard cleared it
             shaped = results.failure_summary(out, where=f"on {self.s.product}")
-            shape_note = "; ".join(x for x in (shape_note, results.kept_output_note(self.s.product, jid)) if x)
+            if not full_hits:
+                shape_note = "; ".join(x for x in (shape_note, results.kept_output_note(self.s.product, jid)) if x)
         res.update(status=st, exit_code=rc, output=guard.scrub(shaped, self.limits["output_max_chars"]), metrics=metrics)
         held = self._leases.get(jid)
         note = "; ".join(x for x in (note, held.note if held else None) if x)         # the one line saying the packages were rebuilt and what it cost
         if note or shape_note:
             res["note"] = "; ".join(x for x in (note, shape_note) if x)
-        allow, tokens = set(cls.get("output_allow") or []), guard.canary_tokens(self.state)
-        scan = lambda text: guard.scan(text, allow=allow, hostname=self.hostname, canary_tokens=tokens)   # noqa: E731
         hits = scan(shaped if summarised or cls.get("output_keys") else out)       # what is sent is what the guard judges
         if summarised and "canary" not in hits and any(t and t in (out or "") for t in tokens):
             hits.append("canary")                            # a decoy credential in the full output is a breach even if it was not going to be sent
+        hits += [h for h in full_hits if h not in hits]
         if hits:
             self.trip(res, hits)
         elif st == "ok" and kind not in ("profile", "privileged") and not cls.get("output_keys"):

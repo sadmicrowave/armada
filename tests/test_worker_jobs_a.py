@@ -138,6 +138,16 @@ class Guard(Base):
         self.run_all()
         self.assertIsNone(self.keeper.read("job-0001"))
 
+    def test_a_secret_beside_an_ordinary_error_is_caught_and_not_kept_or_served(self):
+        self.job("job-0001")
+        self.runner.reply = ("error", 1, "SECRET_IP=192.168.77.123\nTOKEN=ghp_" + "A" * 36 + "\ncat: /nonexistent-decoy: No such file or directory\n", {}, "")   # privacy-ok: a made-up private address the guard must catch
+        self.run_all()
+        res = self.result("job-0001")
+        self.assertEqual(res["status"], "quarantined")                       # every guard rule judges the full output of a failed command, not only its summary
+        self.assertEqual(res["output"], "")
+        self.assertIsNone(self.keeper.read("job-0001"))                      # and the full text is not kept for `arm-admin output`
+        self.assertTrue(self.w.lock.locked())
+
 
 if __name__ == "__main__":
     unittest.main()
