@@ -30,6 +30,17 @@ class FakeProc:
 
     def __init__(self, ssh, rc, publish_after=2, polls=6):
         self.ssh, self.rc, self.publish_after, self.polls, self.n, self.returncode = ssh, rc, publish_after, polls, 0, None
+        self.stopped = []
+
+    def terminate(self):
+        self.stopped.append("terminate")
+        self.returncode = -15
+
+    def wait(self, timeout=None):
+        self.stopped.append("wait")
+
+    def kill(self):
+        self.stopped.append("kill")
 
     def poll(self):
         self.n += 1
@@ -54,7 +65,7 @@ class FakeSsh:
         self.exists = {"/run/systemd/system"}
         self.calls, self.sent, self.popen_calls, self.rc, self.connect = [], [], [], rc, connect
 
-    def capture(self, remote):
+    def capture(self, remote, timeout=None):
         self.calls.append(remote)
         if not self.connect:
             raise ClientError("Could not connect to worker.example", "Permission denied (publickey)")
@@ -80,7 +91,8 @@ class FakeSsh:
 
     def popen(self, remote, tty=True):
         self.popen_calls.append((remote, tty))
-        return FakeProc(self, self.rc)
+        self.procs = getattr(self, "procs", []) + [FakeProc(self, self.rc)]
+        return self.procs[-1]
 
 
 class InstallBase(RepoFixture):
@@ -200,7 +212,7 @@ class HappyPath(InstallBase):
             steps = ["the cause-specific step"]
         self.repos.clone_all = lambda home: (_ for _ in ()).throw(Dead("clone failed"))
         real = self.ssh.capture
-        self.ssh.capture = lambda remote: subprocess.CompletedProcess(remote, 0 if sudo_without_password else 1, "", "") if remote.startswith("sudo -n systemctl disable") else real(remote)
+        self.ssh.capture = lambda remote, timeout=None: subprocess.CompletedProcess(remote, 0 if sudo_without_password else 1, "", "") if remote.startswith("sudo -n systemctl disable") else real(remote)
         with mock.patch.object(sys.stdin, "isatty", return_value=tty):
             with self.assertRaises(install.SetupError) as e:
                 inst = self.installer(given={"transport.kind": "direct"})
@@ -486,6 +498,33 @@ class Failures(InstallBase):
         self.assertIn(f"rm -rf {REMOTE}", ssh.calls)
         self.assertEqual(self.verified, [])
 
+    def test_a_session_the_worker_stopped_answering_says_so_not_just_an_exit_code(self):
+        ssh = FakeSsh(rc=255)                                                  # ssh's own code: keep-alives got no reply (a firewall switched on mid-install, a cut link)
+        with self.assertRaises(SetupError) as e:
+            self.installer(ssh=ssh).run_all()
+        self.assertIn("connection to the worker was lost", e.exception.args[0])
+        self.assertIn("firewall", e.exception.why)
+        self.assertIn(("Exit code", "255"), e.exception.facts)
+        self.assertIn(f"rm -rf {REMOTE}", ssh.calls)
+
+    def test_a_poll_that_times_out_stops_the_server_half_instead_of_leaving_it_running(self):
+        ssh = FakeSsh(rc=0)
+        real = ssh.capture
+
+        def stalls(remote, timeout=None):
+            if remote.startswith("test -e") and timeout:
+                raise ClientError("Could not connect", "no answer from worker.example in 60 seconds")
+            return real(remote, timeout)
+        ssh.capture = stalls
+        with self.assertRaises(ClientError):
+            self.installer(ssh=ssh).run_all()
+        self.assertEqual(ssh.procs[0].stopped[:2], ["terminate", "wait"])
+
+    def test_a_normal_run_never_stops_the_server_half_early(self):
+        ssh = FakeSsh(rc=0)
+        self.installer(ssh=ssh).run_all()
+        self.assertEqual(ssh.procs[0].stopped, [])
+
     def test_a_failed_server_run_stops_and_cleans_up(self):
         ssh = FakeSsh(rc=3)
         with self.assertRaises(SetupError) as e:
@@ -497,7 +536,7 @@ class Failures(InstallBase):
     def test_an_odd_working_folder_name_is_never_used_or_removed(self):
         ssh = FakeSsh()
         orig = ssh.capture
-        ssh.capture = lambda remote: subprocess.CompletedProcess(remote, 0, "/etc\n", "") if "mktemp" in remote else orig(remote)
+        ssh.capture = lambda remote, timeout=None: subprocess.CompletedProcess(remote, 0, "/etc\n", "") if "mktemp" in remote else orig(remote)
         with self.assertRaises(SetupError):
             self.installer(ssh=ssh).run_all()
         self.assertFalse([c for c in ssh.calls if c.startswith("rm -rf")])
