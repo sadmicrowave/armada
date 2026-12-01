@@ -210,7 +210,7 @@ def count_to_ask(halves, given=None, only=None, advanced=False):
 BACK = "back"        # returned in place of the answers when the person stepped back past the first question of a flow (only when allow_back is set)
 
 
-ARMADA_ONLY_MODULES = ["job-isolation", "auditd-canaries"]       # the protections that change nothing for other users of the machine (hardening.Module.affects)
+ARMADA_ONLY_MODULES = ["job-isolation", "auditd-canaries", "state-permissions"]       # the protections that change nothing for other users of the machine (hardening.Module.affects)
 
 
 def derive(flat):

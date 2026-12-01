@@ -330,7 +330,7 @@ SCHEMA = {
     "registry": {"packs": (["core"], _list_of(_str(IDENT_RE, "a pack name")), "job-class packs to install")},
     "policy": {"packs": (["core"], _list_of(_str(IDENT_RE, "a pack name")), "off-limits rule packs to apply")},
     "hardening": {
-        "modules": (["job-isolation", "ssh-keys-only", "ufw-lan-egress", "auditd-canaries", "no-root-equivalent-groups", "unattended-upgrades"],
+        "modules": (["job-isolation", "ssh-keys-only", "ufw-lan-egress", "auditd-canaries", "no-root-equivalent-groups", "unattended-upgrades", "state-permissions"],
                     _list_of(_str(IDENT_RE, "a module name")), "hardening modules the wizard applies"),
         "offered": ([], _list_of(_str(IDENT_RE, "a module name")), "hardening modules the wizard only OFFERS, one by one, each skipped unless you say yes (for a shared or special-use computer: the protections that change the whole machine for every user). --yes takes none of them. Those you accept are checked by arm-setup audit like the others"),
     },

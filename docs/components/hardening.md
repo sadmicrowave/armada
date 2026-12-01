@@ -40,7 +40,7 @@ and check again. Steps never go through a shell, and the same steps are what is 
 | `job-isolation` | a real jailed command runs as the worker and sees only loopback; `bwrap` is not setuid; on Ubuntu 24.04+ `kernel.apparmor_restrict_unprivileged_userns` is `1` | installs `bubblewrap` if missing; writes `61-<name>-userns.conf` and sets the sysctl back to `1` (Ubuntu's default) |
 
 `hardening.modules` in `armada.toml` chooses which are offered; the default set is `job-isolation`, `ssh-keys-only`, `ufw-lan-egress`, `auditd-canaries`,
-`no-root-equivalent-groups`, `unattended-upgrades`.
+`no-root-equivalent-groups`, `unattended-upgrades`, `state-permissions`.
 
 ### The firewall
 

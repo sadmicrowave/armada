@@ -26,7 +26,7 @@ class FakeHost(Host):
 
     def __init__(self, env=None):
         super().__init__(tempfile.mkdtemp(prefix="arm-fakehost-"), env={"HOME": H + "/me", "PATH": "/bin", **(env or {})})
-        self.calls, self.replies = [], {}
+        self.calls, self.replies = [], {"stat -c %a": Result(0, "750")}          # a folder that is not open to other accounts
         self.put("/etc/os-release", OS_RELEASE)
         self.put("/proc/meminfo", "MemTotal:        8000000 kB\n")
         self.put("/proc/cpuinfo", "processor : 0\nprocessor : 1\n")
@@ -703,10 +703,24 @@ class ServerTests(ServerTestsFixture):
             self.setup_obj(dry_run=True, given={"hardening.modules": "ssh-keys-only,made-up"}).run_all()
         self.assertIn("made-up", e.exception.why)
 
+    def test_the_state_permissions_check_fails_closed_when_the_mode_cannot_be_read(self):
+        h, cfg = FakeHost(), cfg_of()
+        mod = hardening.MODULES["state-permissions"]
+        h.put(cfg.path("state") + "/x", "")
+        self.assertTrue(mod.check(h, cfg).ok)
+        h.replies["stat -c %a"] = Result(0, "")
+        self.assertFalse(mod.check(h, cfg).ok)
+        h.replies["stat -c %a"] = Result(0, "755")
+        self.assertIn("readable by every account", mod.check(h, cfg).detail)
+
+    def test_state_folder_permissions_are_in_the_default_audited_set(self):
+        self.assertIn("state-permissions", config.SCHEMA["hardening"]["modules"][0])          # otherwise arm-setup audit reports no drift on the state folder
+        self.assertIn("state-permissions", questions.ARMADA_ONLY_MODULES)
+
     def test_a_shared_computer_offers_the_whole_machine_protections_and_yes_takes_none_of_them(self):
         """Shared and special-use computers: the protections that change the machine for every user are offered one by one; --yes applies none, and the owner's decision is recorded."""
         flat, problems = questions.collect("server", given={"isolation.purpose": "shared"}, use_defaults=True)
-        self.assertEqual(flat["hardening"]["modules"], ["job-isolation", "auditd-canaries"])
+        self.assertEqual(flat["hardening"]["modules"], ["job-isolation", "auditd-canaries", "state-permissions"])
         self.assertEqual(flat["hardening"]["offered"], ["ssh-keys-only", "ufw-lan-egress", "no-root-equivalent-groups", "unattended-upgrades"])
         s = self.setup_obj(dry_run=False, given={"isolation.purpose": "shared"})
         results = s.run_all()
@@ -960,11 +974,11 @@ class WhatTheComputerIsUsedFor(unittest.TestCase):
     def test_shared_and_special_use_default_to_the_protections_that_affect_only_armada(self):
         from armada.setup import hardening, questions
         shared = questions.derive({"isolation.purpose": "shared"})
-        self.assertEqual(shared["hardening.modules"], ["job-isolation", "auditd-canaries"])
+        self.assertEqual(shared["hardening.modules"], ["job-isolation", "auditd-canaries", "state-permissions"])
         self.assertEqual(shared["hardening.offered"], ["ssh-keys-only", "ufw-lan-egress", "no-root-equivalent-groups", "unattended-upgrades"])
         self.assertNotIn("isolation.mode", shared)                                       # shared keeps full isolation
         special = questions.derive({"isolation.purpose": "special-use"})
-        self.assertEqual((special["hardening.modules"], special["isolation.mode"]), (["job-isolation", "auditd-canaries"], "relaxed"))
+        self.assertEqual((special["hardening.modules"], special["isolation.mode"]), (["job-isolation", "auditd-canaries", "state-permissions"], "relaxed"))
         mine = questions.derive({"isolation.purpose": "shared", "hardening.modules": ["job-isolation", "ssh-keys-only"]})
         self.assertEqual(mine["hardening.modules"], ["job-isolation", "ssh-keys-only"])  # what the person chose is never replaced
         for mid in questions.ARMADA_ONLY_MODULES:                                         # the list in the questions is exactly the modules that say so
