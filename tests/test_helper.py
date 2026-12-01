@@ -163,6 +163,17 @@ class Helper(HelperFixture):
         self.assertIn("at most once", again["note"])
         self.assertEqual(len(self.ran), 1)
 
+    def test_a_second_connection_that_claims_the_job_first_stops_this_one_from_running_it_too(self):
+        marker = Path(helper.state_dir(self.cfg)) / "done" / "fan-abc123"
+        def other_connection_wins():
+            marker.write_text("{}")                          # lands after this request's exists() check, before its own claim
+            return True
+        self.sandbox = other_connection_wins
+        r = self.go()
+        self.assertEqual(r["status"], "refused")
+        self.assertIn("at most once", r["note"])
+        self.assertEqual(self.ran, [])
+
     def test_it_is_recorded_before_it_runs_so_a_crash_cannot_allow_a_second_run(self):
         def crash(cmd, **kw):
             self.assertTrue((Path(helper.state_dir(self.cfg)) / "done" / "fan-abc123").exists())
