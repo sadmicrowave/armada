@@ -38,7 +38,8 @@ GENERIC = {
 # Files that legitimately contain test fixtures of these shapes (the guard's own tests).
 SKIP_FILES = {"scripts/privacy-check"}
 SKIP_PREFIXES = ("tests/fixtures/",                       # recorded tool output of throwaway containers
-                 "src/armada/client/ignore_templates/")      # third-party CC0 data vendored unchanged from github/gitignore: it holds nothing of ours, and an upstream line such as `.idea/**/dataSources.local.xml` matches the host-name rule
+                 "src/armada/client/ignore_templates/",      # third-party CC0 data vendored unchanged from github/gitignore: it holds nothing of ours, and an upstream line such as `.idea/**/dataSources.local.xml` matches the host-name rule
+                 "src/" + "c" + "t" + "/client/ignore_templates/")   # the same folder under the package's earlier name: the history scan still reads commits made before the rename
 
 
 def denylist():

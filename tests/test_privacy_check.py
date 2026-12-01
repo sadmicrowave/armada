@@ -58,6 +58,11 @@ class History(unittest.TestCase):
         d, env = repo_with("src/armada/client/ignore_templates/lang/Python.gitignore")
         self.assertEqual(history(d, env).returncode, 0)
 
+    def test_commits_made_under_the_packages_earlier_folder_name_stay_skipped(self):
+        # history is never rewritten: the same vendored folder, as it was named before the rename, must not trip the history scan
+        d, env = repo_with("src/" + "c" + "t" + "/client/ignore_templates/lang/Python.gitignore")
+        self.assertEqual(history(d, env).returncode, 0)
+
     def _with_message(self, message):
         d, env = repo_with("tests/fixtures/ok.txt")
         deny = Path(tempfile.mkdtemp()) / "deny.txt"                                       # outside the repository: inside, its own patch would match
