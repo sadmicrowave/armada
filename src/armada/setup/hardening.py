@@ -7,6 +7,7 @@ A module has:  check(host, cfg) -> Check       is it already true?  (read-only)
                revert(host, cfg) -> [Action]    how to undo it
 Modules are plain classes registered with @module, so a pack can add its own the same way.
 """
+import re
 import shlex
 
 from .. import firewall, jail
@@ -231,8 +232,11 @@ class StatePermissions(Module):
             if not host.exists(p):
                 continue
             r = host.run(["stat", "-c", "%a", p])
-            if r.ok and int(r.out.strip(), 8) & 0o007:
-                bad.append(f"{p} is readable by every account (mode {r.out.strip()})")
+            mode = r.out.strip()
+            if not r.ok or not re.fullmatch(r"[0-7]{3,4}", mode):
+                bad.append(f"the mode of {p} could not be read ({mode or 'no output'})")        # unknown is not safe
+            elif int(mode, 8) & 0o007:
+                bad.append(f"{p} is readable by every account (mode {mode})")
         return Check(not bad, "; ".join(bad) if bad else "not readable by other accounts")
 
     def plan(self, host, cfg):
