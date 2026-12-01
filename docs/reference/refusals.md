@@ -226,15 +226,6 @@ Every rule that refuses a job on the job path, defined once in `src/armada/refus
 - **Configured:** not configurable
 - **What to do:** Run it in a terminal and answer the question.
 
-### `win.release.no_signers`: There is no list of trusted release keys on this computer
-
-- **Text:** {path} is missing, so no Windows release tag can be checked, and none is installed from an unchecked tag.
-- **Protects:** A Windows release is installed only from a tag signed by a key the administrator trusts, so without a trust list nothing is chosen (the Linux path does the same).
-- **Decided by:** client
-- **Depends on:** nothing
-- **Configured:** not configurable
-- **What to do:** Put the public half of the project's release signing key in that file, one line: release-signer <type> <key> Nothing was changed on the Windows computer.
-
 ### `win.release.none_trusted`: No Windows release is signed by a trusted key
 
 - **Text:** These tags were found but none is signed by a key in {path}: {tags}.

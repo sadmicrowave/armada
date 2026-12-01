@@ -61,9 +61,9 @@ class UpdateEveryWorker(AdminBase):
         (self.ctx.repos.results / "worker-state.json").write_text(json.dumps({"release": self.old}))
         code, out, err = self.run_update(self.fleet(), "--yes")
         text = out + err
-        self.assertEqual([n for n, _ in self.visited], ["testct", "broken", "declined", "good", "winbox"])      # the current one is not visited; the others are, whatever happened to the one before
+        self.assertEqual([n for n, _ in self.visited], ["testct", "broken", "declined", "good"])      # the current one is not visited; the others are, whatever happened to the one before; a Windows worker has its own update step
         self.assertEqual({r for _, r in self.visited}, {self.new})                                              # one release for all of them
-        self.assertEqual(len(self.lookups), 1, "the release is looked up once")
+        self.assertEqual(len(self.lookups), 2, "each release line is looked up once: the Linux one and the Windows one")
         self.assertEqual(self.local_updates, ["release-9.9.9"], "this computer is updated once")
         self.assertEqual(text.count("Fixes others"), 1, text)                                                   # what changed is shown once
         self.assertIn("update: broken", text)                                                                  # each worker has its heading, under the command the person typed
@@ -80,7 +80,8 @@ class UpdateEveryWorker(AdminBase):
         self.assertIn("The update would touch 7 devices", text)
         self.assertIn("good (good.lan)", text)
         self.assertIn("current (current.lan)", text)
-        self.assertIn("winbox (winbox.lan, runs windows)", text)
+        self.assertIn("Windows, to check", text)
+        self.assertIn("winbox (winbox.lan)", text)
         self.assertEqual(self.local_updates, [])                    # "no" for this computer; each worker is still asked its own question (the real apply asks it)
 
     def test_check_shows_the_devices_and_changes_nothing(self):
@@ -468,3 +469,80 @@ class ReleaseMismatch(AdminBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpdateWindowsWorker(AdminBase):
+    """arm-admin update on an installed Windows worker: its own release line, asked per worker, a test job after, the old release back on failure."""
+    NEW, OLD = "b" * 40, "a" * 40
+
+    def setUp(self):
+        super().setUp()
+        self.ctx.sleep = lambda s: None
+        self.tty = True
+        folder = self.tmp / "state-winbox"
+        folder.mkdir(exist_ok=True)
+        (folder / "worker-state.json").write_text(json.dumps({"platform": "windows", "observed": {"running": 0}}))
+        self.c = mock.Mock(repos=mock.Mock(results=folder), ssh=mock.Mock(host="winbox.lan", user="me", port=22, target="winbox.lan"), home=self.ctx.home, source=mock.Mock(url="https://example.invalid/p.git"))
+        self.c.name = "winbox"
+        self.c.confirm = lambda prompt, yes=False: yes or self.answer_yes
+        self.answer_yes = True
+        self.entry = {"checked": 1, "tag": "release-win-0.2.0", "commit": self.NEW, "verified": True}
+        self.calls = []
+
+    def go(self, have, selftest_ok=True, **kw):
+        from armada.setup import winupdate
+
+        def fake(argv, text):
+            import json as j
+            if "robocopy.exe $prev $rel" in text:
+                self.calls.append("restore")
+                return 0, "CT-RESULT " + j.dumps({"restored": True})
+            if "robocopy.exe $rel $prev" in text:
+                return 0, "CT-RESULT " + j.dumps({"commit": have, "kept": "x"})
+            if "fetch -q --depth 1" in text:
+                self.calls.append("fetch")
+                return 0, "CT-RESULT " + j.dumps({"commit": self.NEW, "path": "p", "changed": True})
+            if "rev-parse HEAD" in text:
+                return 0, "CT-RESULT " + j.dumps({"commit": have})
+            return 0, "CT-RESULT " + j.dumps({"task": "t", "started": True, "processes": []})
+        outcomes = []
+        a = argparse.Namespace(yes=True, check=False)
+        with mock.patch.object(winupdate, "wait_until_idle", return_value=kw.get("idle", True)):
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch("sys.stderr", out):
+                rc = cli.update_windows_worker(self.c, a, self.entry, outcomes, runner=fake, selftest=lambda: (selftest_ok, "win-status: exit 1" if not selftest_ok else ""))
+        return rc, outcomes, out.getvalue()
+
+    def test_a_good_update_is_installed_and_counted(self):
+        rc, outcomes, out = self.go(self.OLD)
+        self.assertEqual((rc, outcomes), (0, [("winbox", "installed")]))
+        self.assertIn("The Windows worker is updated", out)
+
+    def test_already_current_changes_nothing(self):
+        rc, outcomes, out = self.go(self.NEW)
+        self.assertEqual((rc, outcomes, self.calls), (0, [("winbox", "current")], []))
+
+    def test_a_failed_self_test_is_rolled_back_and_the_real_error_is_shown(self):
+        rc, outcomes, out = self.go(self.OLD, selftest_ok=False)
+        self.assertEqual((rc, outcomes, self.calls[-1]), (1, [("winbox", "failed")], "restore"))
+        self.assertIn("win-status: exit 1", out)
+        self.assertIn("previous release was put back", out)
+
+    def test_a_running_job_leaves_the_worker_alone(self):
+        rc, outcomes, out = self.go(self.OLD, idle=False)
+        self.assertEqual((rc, outcomes, self.calls), (1, [("winbox", "left")], []))
+        self.assertIn("A job is running", out)
+
+    def test_declining_touches_nothing(self):
+        self.answer_yes = False
+        a = argparse.Namespace(yes=False, check=False)
+        outcomes = []
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            cli.update_windows_worker(self.c, a, self.entry, outcomes, runner=lambda argv, text: (0, "CT-RESULT " + json.dumps({"commit": self.OLD})))
+        self.assertEqual(outcomes, [("winbox", "left")])
+
+    def test_untrusted_tags_stop_before_the_computer_is_read(self):
+        outcomes = []
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch("sys.stderr", out):
+            rc = cli.update_windows_worker(self.c, argparse.Namespace(yes=True, check=False), {"checked": 1, "skipped": ["release-win-0.2.0"]}, outcomes, runner=lambda a, b: self.fail("touched"))
+        self.assertEqual((rc, outcomes), (1, [("winbox", "left")]))
+        self.assertIn("trusted key", out.getvalue())

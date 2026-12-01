@@ -100,6 +100,14 @@ def select_verified(url, signers, run=subprocess.run, now=time.time, timeout=120
             if v.returncode == 0:
                 sha = git("-C", d, "rev-parse", f"{tag}^{{commit}}").stdout.strip()
                 if SHA_RE.match(sha):
-                    return {"checked": stamp, "tag": tag, "commit": sha, **({"skipped": skipped} if skipped else {})}
+                    return {"checked": stamp, "tag": tag, "commit": sha, "verified": True, **({"skipped": skipped} if skipped else {})}
             skipped.append(tag)
         return {"checked": stamp, **({"skipped": skipped} if skipped else {})}
+
+
+def choose_release(url, signers, run=subprocess.run):
+    """The Windows release to install. With a trust list (`signers` exists) only a signed tag is chosen (select_verified, `verified: True`). Without one the newest tag is used as before and the entry says
+    `verified: False`, so the caller tells the person it was not checked and how to turn the check on (decision 2026-11-30: a missing list loosens, never refuses; a list that exists is always obeyed)."""
+    if Path(signers).is_file():
+        return select_verified(url, signers, run=run)
+    return {**updatecheck.check_now(url, run=run, platform="windows"), "verified": False}

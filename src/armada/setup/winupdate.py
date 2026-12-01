@@ -3,6 +3,8 @@
 The release is chosen on THIS computer by winrelease.select_verified (a signed tag); this module only swaps it in: stop the worker task, keep a copy of the working release, fetch the new commit into place
 (winrelease.fetch refuses any commit but the one asked for), start the task, run a self-test, and put the kept copy back when the fetch or the self-test fails. Same transport as wintools: the script on
 standard input, one `CT-RESULT {json}` or `CT-ERROR {json}` line. Nothing here runs a Windows command on this computer. The PowerShell and the real swap are NOT verified without a Windows computer."""
+import time
+
 from .. import refusals
 from . import winrelease, wintask
 from .winlayout import ROOT
@@ -88,3 +90,44 @@ def update(runner, url, commit, selftest, root=ROOT):
     except WinToolsError as e:
         raise WinToolsError("rollback", f"the update failed ({failure}) and the previous release could not be put back ({e.what}: {e.detail}); the working copy is kept in {root}\\release.previous")
     return {"commit": kept.get("commit", ""), "changed": False, "rolled_back": True, "detail": failure}
+
+
+SELFTEST_JOB = "win-status"
+
+
+def selftest(repos, wait_s=120, sleep=time.sleep, clock=time.monotonic):
+    """Send the pack's test job through the real mailbox, the way arm-run does, and wait for its result. Returns (ok, detail); the detail has the status or the reason there was no result."""
+    from ..client import submit as client_submit
+    jid = client_submit.new_job_id(SELFTEST_JOB)
+    client_submit.push_job(repos, jid, client_submit.build_job(SELFTEST_JOB, {}))
+    t0, res = clock(), None
+    while clock() - t0 < wait_s:
+        sleep(5)
+        repos.pull_results()
+        res = repos.read_result(jid)
+        if res and res.get("status") not in ("running", "queued", "approved", "waiting"):
+            break
+    if res and res.get("status") == "ok":
+        return True, ""
+    return False, f"{SELFTEST_JOB}: {(res or {}).get('status') or 'no result within ' + str(wait_s) + ' seconds'}"
+
+
+def running_jobs(repos):
+    """How many jobs the worker last published as running (None when it has published nothing)."""
+    from ..admin import workers
+    doc = workers.read_state(repos.results)
+    if not doc:
+        return None
+    return int((doc.get("observed") or {}).get("running") or 0)
+
+
+def wait_until_idle(repos, limit_s=600, sleep=time.sleep, clock=time.monotonic):
+    """Wait for the running job to finish (the update stops the worker, which would end it). True when idle (or nothing is known to run), False when `limit_s` passed first."""
+    t0 = clock()
+    while True:
+        if not running_jobs(repos):
+            return True
+        if clock() - t0 >= limit_s:
+            return False
+        sleep(10)
+        repos.pull_results()

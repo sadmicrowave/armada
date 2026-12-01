@@ -161,7 +161,7 @@ class Installer(unittest.TestCase):
         from armada.setup import winsetup
         from armada.setup.server import SetupError as ClientError
         with tempfile.TemporaryDirectory() as t:
-            for entry, title in (({"checked": 1, "no_signers": True}, "no list of trusted release keys"), ({"checked": 1, "skipped": ["release-win-0.2.0"]}, "signed by a trusted key")):
+            for entry, title in (({"checked": 1, "skipped": ["release-win-0.2.0"]}, "signed by a trusted key"),):
                 inst = winsetup.WindowsInstaller(Path(t) / "c.toml", Path(t) / "home", "w", "192.0.2.1", "me", {}, run=lambda a, b: self.fail("touched the computer"),
                                                  find_release=lambda url, platform=None, e=entry: e)
                 with self.assertRaises(ClientError) as e:
@@ -179,3 +179,14 @@ class Installer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Choose(unittest.TestCase):
+    def test_without_a_trust_list_the_newest_tag_is_used_and_marked_not_verified_and_with_one_it_is_obeyed(self):
+        with tempfile.TemporaryDirectory() as t:
+            ls = type("R", (), {"returncode": 0, "stdout": f"{'d' * 40}\trefs/tags/release-win-0.3.0\n", "stderr": ""})()
+            got = winrelease.choose_release("https://example.invalid/p.git", Path(t) / "nope", run=lambda *a, **k: ls)
+            self.assertEqual((got["tag"], got["verified"]), ("release-win-0.3.0", False))
+            (Path(t) / "s").write_text("")
+            got = winrelease.choose_release("https://example.invalid/p.git", Path(t) / "s", run=lambda *a, **k: type("R", (), {"returncode": 1, "stdout": "", "stderr": "x"})())
+            self.assertNotIn("tag", got)                                                  # a list that exists is obeyed: no verified tag, no release
