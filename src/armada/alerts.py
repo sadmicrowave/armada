@@ -72,8 +72,10 @@ class Lockdown:
     def locked(self):
         try:
             return json.loads(self.file.read_text())
-        except OSError:
-            return None
+        except FileNotFoundError:
+            return None                                          # the only case that means "not locked"
+        except OSError as e:                                     # the file is there but cannot be read: fail closed, with the real reason
+            return {"reason": f"the lockdown file cannot be read ({e.strerror or type(e).__name__})"}
         except ValueError:
             return {"reason": "unreadable lockdown file"}
 

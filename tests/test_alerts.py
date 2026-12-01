@@ -60,6 +60,13 @@ class Notify(Fixture):
 
 
 class Engage(Fixture):
+    def test_a_missing_lockdown_file_is_not_locked_but_one_that_cannot_be_read_is(self):
+        self.assertIsNone(self.lock.locked())
+        self.lock.file.mkdir()                                # present but unreadable (reading a folder fails with an OSError, even for root)
+        st = self.lock.locked()
+        self.assertIn("cannot be read", st["reason"])         # fail closed, with the real error text
+        self.assertTrue(self.lock.public_status()["locked"])
+
     def test_a_quarantine_sends_why_then_a_separate_lockdown_alert(self):
         ev = self.lock.engage("quarantine", "job-0001", {"private_ip"}, cls="leaky")
         self.assertEqual(self.titles(), ["myinstall QUARANTINE", "myinstall LOCKDOWN"])
