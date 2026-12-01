@@ -1490,7 +1490,7 @@ HELP = {
     "quarantine": ("list results held back by the output guard, or read one", [("List them", "arm-admin quarantine"), ("Read one in full", "arm-admin quarantine some-job")]),
     "received": ("every job the Direct mailbox key sent to the worker, as the worker saw it (a copied key shows up here)", [("Show the latest", "arm-admin received"), ("Show more", "arm-admin received --last 100")]),
     "unlock": ("clear a security lockdown after you have looked at it", [("Unlock", "arm-admin unlock")]),
-    "output": ("the full output of a failed command (only its error lines are ever published)", [("List the kept outputs", "arm-admin output"), ("Read one", "arm-admin output some-job")]),
+    "output": ("the full output of a failed or succeeded command, while kept (failed: 30 days, succeeded: 7 by default)", [("List the kept outputs", "arm-admin output"), ("Read one", "arm-admin output some-job")]),
     "adopt": ("turn a finished profile run into a class and install it", [("Preview, ask once, then register, merge and install", "arm-admin adopt profile-k7m2xq --name ssh-version")]),
     "class": ("see or change what a class may do: its approval tier, network access and tool folders", [("What may it do?", "arm-admin class show nmap"), ("Ask for approval each time", "arm-admin class set nmap --tier approve"), ("Allow the network", "arm-admin class set nmap --network on"), ("Use tools that already exist", "arm-admin class set nmap --tools /opt/tools/nmap /opt/tools/bin")]),
     "retire": ("remove a class from the registry and install that", [("Show what is removed, ask once, then merge and install", "arm-admin retire ssh-version")]),
@@ -1582,7 +1582,7 @@ def build_parser():
     s = sp.add_parser("received", add_help=False)
     s.add_argument("--last", type=int, help="how many of the newest jobs to show (default 30)")
     s = sp.add_parser("output", add_help=False)
-    s.add_argument("id", nargs="?", help="a job id, to read the full output of its failed command")
+    s.add_argument("id", nargs="?", help="a job id, to read the full output of its command")
     s = sp.add_parser("adopt", add_help=False)
     s.add_argument("id", help="the profile job id (arm-run jobs lists them)")
     s.add_argument("--name", help="the class name (default: the one chosen when profiling)")

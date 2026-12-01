@@ -105,5 +105,63 @@ class Keeping(unittest.TestCase):
         self.assertEqual(self.keeper.prune(), 0)
 
 
+class KeepingSucceeded(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(tempfile.mkdtemp())
+        self.keeper = results.OutputKeeper(self.state, ok_days=7, ok_job_kb=1, ok_total_mb=1)
+        self.dir = self.state / "output"
+
+    def test_kept_private_and_served(self):
+        self.assertEqual(self.keeper.keep_ok("job-ok01", "all fine\n"), 0)
+        f = self.dir / "job-ok01.ok.txt"
+        self.assertEqual((oct(f.stat().st_mode & 0o777), oct(self.dir.stat().st_mode & 0o777)), ("0o600", "0o700"))
+        self.assertEqual(self.keeper.read("job-ok01"), "all fine\n")
+        self.assertEqual(self.keeper.read_ok("job-ok01"), ("all fine\n", 0))
+        self.assertEqual([(n, kind) for n, _, _, kind in self.keeper.listing()], [("job-ok01", "succeeded")])
+
+    def test_a_job_over_the_cap_keeps_its_head_and_says_how_much_was_cut(self):
+        self.assertEqual(self.keeper.keep_ok("job-big1", "a" * 1500 + "TAIL"), 480)
+        text, cut = self.keeper.read_ok("job-big1")
+        self.assertEqual((len(text), cut, "TAIL" in text), (1024, 480, False))
+        self.assertEqual(oct((self.dir / "job-big1.ok.cut").stat().st_mode & 0o777), "0o600")
+
+    def test_expiry_by_age_leaves_failed_output_on_its_own_clock(self):
+        self.keeper.keep("job-bad01", "boom")
+        self.keeper.keep_ok("job-old01", "x")
+        self.keeper.keep_ok("job-new01", "y")
+        t = time.time() - 8 * 86400
+        for n in ("job-bad01.txt", "job-old01.ok.txt"):
+            os.utime(self.dir / n, (t, t))
+        self.assertEqual(self.keeper.prune(), 1)                                              # 8 days: past 7 for success, inside 30 for failure
+        self.assertIsNone(self.keeper.read("job-old01"))
+        self.assertEqual((self.keeper.read("job-bad01"), self.keeper.read("job-new01")), ("boom", "y"))
+
+    def test_the_oldest_goes_first_when_the_total_is_over(self):
+        keeper = results.OutputKeeper(self.state, ok_job_kb=600, ok_total_mb=1)
+        for i, age in enumerate((3, 1, 2)):
+            keeper.keep_ok(f"job-t{i}00", "z" * 500_000)
+            t = time.time() - age * 3600
+            os.utime(self.dir / f"job-t{i}00.ok.txt", (t, t))
+        keeper.prune_ok_total()
+        self.assertEqual(sorted(n for n, *_ in keeper.listing()), ["job-t100", "job-t200"])  # the 3-hour-old one went, 1.5 MB was over 1 MB
+
+    def test_a_cut_marker_goes_with_its_file(self):
+        keeper = results.OutputKeeper(self.state, ok_job_kb=1, ok_total_mb=1)
+        keeper.keep_ok("job-big1", "a" * 5000)
+        os.utime(self.dir / "job-big1.ok.txt", (1, 1))
+        keeper.prune()
+        self.assertEqual(list(self.dir.glob("job-big1*")), [])
+
+    def test_zero_days_keeps_nothing(self):
+        off = results.OutputKeeper(self.state, ok_days=0)
+        self.assertIsNone(off.keep_ok("job-off01", "x"))
+        self.assertIsNone(off.read("job-off01"))
+
+    def test_the_id_cannot_wander(self):
+        self.keeper.keep_ok("job-ok01", "x")
+        for bad in ("../job-ok01", "", None, "job-ok01/.."):
+            self.assertIsNone(self.keeper.read_ok(bad), repr(bad))
+
+
 if __name__ == "__main__":
     unittest.main()

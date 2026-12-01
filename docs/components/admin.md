@@ -7,7 +7,7 @@
 
 - **Worker:** `status` (is it healthy, what is it doing, what did it do lately) and `check` (does the connection work).
 - **Jobs:** `review` shows waiting jobs; `approve` approves the one you looked at; `cancel` and `kill` stop a job.
-- **Security:** `quarantine` shows results the guard held back, `unlock` clears a lockdown once you have looked, `output` shows the full output of a failed command, `received` lists every job the Direct mailbox key sent, as the worker saw it.
+- **Security:** `quarantine` shows results the guard held back, `unlock` clears a lockdown once you have looked, `output` shows the full output of a failed command (and of a succeeded one while it is kept, 7 days by default), `received` lists every job the Direct mailbox key sent, as the worker saw it.
 - **Registry:** `adopt` turns a tested command into a job class; `retire` removes a class; `proposals` lists, merges and tidies waiting changes.
 - **Release:** `diff` shows what installing a version would change; `apply` installs it, checks the worker still works, and offers to put the old version back if not.
 

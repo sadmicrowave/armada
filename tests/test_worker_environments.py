@@ -207,5 +207,17 @@ class Setting(unittest.TestCase):
         self.assertEqual([p.name for p in root.rglob("*.py") if "PKG_KEEP_DAYS" in p.read_text()], [])
 
 
+class OutputSettings(unittest.TestCase):
+    def test_the_three_keep_settings_are_validated_and_documented(self):
+        spec = config.SCHEMA["output"]
+        self.assertEqual([spec[k][0] for k in ("keep_days", "max_job_kb", "max_total_mb")], [7, 256, 100])
+        for key, bad in (("keep_days", -1), ("keep_days", 400), ("keep_days", "a week"), ("keep_days", True), ("max_job_kb", 0), ("max_total_mb", 0), ("max_total_mb", 1.5)):
+            value, problem = spec[key][1](bad)
+            self.assertIsNone(value, (key, bad))
+            self.assertTrue(problem)
+        self.assertEqual(spec["keep_days"][1](0), (0, None))                                   # 0 switches it off
+        self.assertIn("0 keeps none", spec["keep_days"][2])
+
+
 if __name__ == "__main__":
     unittest.main()

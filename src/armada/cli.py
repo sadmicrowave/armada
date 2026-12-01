@@ -5,7 +5,7 @@
   show <id> | review <id>...                      read a job; the approval screen for waiting jobs (asks nothing)
   approve <id> [--sha256 D] [--yes] | --many ID[:SHA]...   approve exactly the job file the worker holds
   cancel <id> | kill <id> [--hard]                stop a job that has not started / is running
-  quarantine [id] | unlock | output [id]          withheld results, clearing a lockdown, a failed command's full output
+  quarantine [id] | unlock | output [id]          withheld results, clearing a lockdown, a command's full output
   prune-results [--days N] [--force] | test-alert | canary-alarm <text>
   check-registry FILE | install-packages FILE     used as root by the update tool, before a registry is installed
 
@@ -41,7 +41,7 @@ ARM_HELP = (("status [--hours N]", "health, what it is doing, recent use, and th
            ("review <job>...", "show what waiting jobs will run, asking nothing"),
            ("quarantine [job]", "list results held back by the output guard, or read one"),
            ("received [--last N]", "every job the Direct mailbox key sent here, as this worker saw it (when, class, what it did with it)"),
-           ("output [job]", "the full output of a failed command (only its error lines were published)"),
+           ("output [job]", "the full output of a failed or succeeded command, while kept"),
            ("wake", "end idle or sleep now and look for jobs right away"),
            ("unlock", "clear a security lockdown after you have looked at it"),
            ("prune-results [--days N]", "shrink the results repo's history"),
@@ -115,7 +115,7 @@ class Context:
         notifier = alerts.Notifier(url=url or "", token=secrets.get("ARM_ALERT_TOKEN") or secrets.get("CW_ALERT_TOKEN", ""), log=_log, product=name)
         seclog = guard.SecurityLog(state / "security.log")
         lock = alerts.Lockdown(state, notifier, seclog, product=name, remind_at=cfg.alerts.remind_hours, repeat_h=cfg.alerts.remind_repeat_h)
-        keeper = results.OutputKeeper(state)
+        keeper = results.OutputKeeper(state, ok_days=int(cfg.output.keep_days), ok_job_kb=int(cfg.output.max_job_kb), ok_total_mb=int(cfg.output.max_total_mb))
         sensors = runner.default_sensors()
         pk = packages.Packages(cfg.path("tools"), state / "profile-env", product=name, manifest_path=state / "apt-manifest.json",
                                free_mb=lambda: (plat.disk_free_gb(state) or 0) * 1000)
@@ -354,15 +354,22 @@ def cmd_output(ctx, jid=None):
     if jid:
         text = keeper.read(jid)
         if text is None:
-            emit("No kept output", ("Job", jid), f"Only failed commands keep their full output, for {plural(keeper.keep_days, 'day')}.", tag="NOTE", color=YELLOW)
-        else:
+            emit("No kept output", ("Job", jid), f"There is none for this job: it was never kept (a succeeded job's output is kept for {plural(keeper.ok_days, 'day')}, a failed one's for {plural(keeper.keep_days, 'day')}; "
+                 "0 days keeps none), or it has expired or was dropped to stay within the size limit.", tag="NOTE", color=YELLOW)
+            return 0
+        ok = keeper.read_ok(jid) if not (keeper.dir / f"{jid}.txt").exists() else None
+        if ok is None:
             _ui.document("Output of a failed job", text, notes=(f"Job {jid}",), tag="OUTPUT", color=_ui.RED, stream=sys.stdout)
+        else:
+            cut = f"Cut: {plural(ok[1], 'character')} at the end were not kept (output.max_job_kb)." if ok[1] else "Nothing was cut."
+            _ui.document("Output of a job that succeeded", text, notes=(f"Job {jid}", cut), tag="OUTPUT", color=_ui.PRIMARY, stream=sys.stdout)
         return 0
     rows = keeper.listing()
     if not rows:
-        emit("No kept output", f"Failed commands keep their full output here, for {plural(keeper.keep_days, 'day')}.", tag="OK", color=GREEN)
+        emit("No kept output", f"Failed commands keep their full output here for {plural(keeper.keep_days, 'day')}, succeeded ones for {plural(keeper.ok_days, 'day')}.", tag="OK", color=GREEN)
         return 0
-    _ui.say("Full output of failed commands", *cards.job_blocks([(name, [("SIZE", f"{kb} KB"), ("AGE", f"{human_dur(age)} ago")]) for name, kb, age in rows]), "Newest first; only the error lines were published.",
+    _ui.say("Kept output", *cards.job_blocks([(name, [("RESULT", kind), ("SIZE", f"{kb} KB"), ("AGE", f"{human_dur(age)} ago")]) for name, kb, age, kind in rows]),
+            "Newest first. A failed job published only its error lines; a succeeded job published its result.",
             tag="KEPT", color=_ui.PRIMARY, stream=sys.stdout, run="arm-output <job>", run_label="Read one")
     return 0
 

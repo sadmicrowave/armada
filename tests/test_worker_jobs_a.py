@@ -90,6 +90,54 @@ class Guard(Base):
         self.run_all()
         self.assertEqual(self.result("job-0001")["status"], "quarantined")
 
+    def test_a_succeeded_command_keeps_its_output_and_the_result_says_where(self):
+        self.job("job-0001")
+        self.runner.reply = ("ok", 0, "built 3 files\n", {}, "")
+        self.run_all()
+        res = self.result("job-0001")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(self.keeper.read("job-0001"), "built 3 files\n")
+        self.assertIn("arm-admin output job-0001", res["note"])
+        self.assertIn("for 7 days", res["note"])
+
+    def test_an_output_over_the_cap_is_cut_and_the_result_says_so(self):
+        self.keeper.ok_job_kb = 1
+        self.job("job-0001")
+        self.runner.reply = ("ok", 0, "y" * 3000, {}, "")
+        self.run_all()
+        self.assertIn("1976 characters cut", self.result("job-0001")["note"])
+        self.assertEqual(len(self.keeper.read("job-0001")), 1024)
+
+    def test_withheld_output_is_not_kept_anywhere_in_the_output_folder(self):
+        self.job("job-0001")
+        self.runner.reply = ("ok", 0, f"gateway {IP}\n", {}, "")
+        self.run_all()
+        self.assertEqual(self.result("job-0001")["status"], "quarantined")
+        self.assertIsNone(self.keeper.read("job-0001"))
+        self.assertEqual(list((self.state / "output").glob("*")), [])
+
+    def test_a_decoy_in_succeeded_output_is_not_kept(self):
+        self.w.fetch()
+        self.job("job-0001")
+        self.runner.reply = ("ok", 0, f"found {guard.canary_tokens(self.state)[0]}\n", {}, "")
+        self.run_all()
+        self.assertIsNone(self.keeper.read("job-0001"))
+
+    def test_zero_days_switches_it_off(self):
+        self.keeper.ok_days = 0
+        self.job("job-0001")
+        self.runner.reply = ("ok", 0, "fine\n", {}, "")
+        self.run_all()
+        res = self.result("job-0001")
+        self.assertIsNone(self.keeper.read("job-0001"))
+        self.assertNotIn("arm-admin output", res.get("note", ""))
+
+    def test_a_class_that_declares_output_keys_keeps_nothing_beyond_them(self):
+        self.job("job-0001", "keyed")
+        self.runner.reply = ("ok", 0, json.dumps({"ok": 1, "secret": "x"}), {}, "")
+        self.run_all()
+        self.assertIsNone(self.keeper.read("job-0001"))
+
 
 if __name__ == "__main__":
     unittest.main()
