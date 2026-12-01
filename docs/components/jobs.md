@@ -66,7 +66,7 @@ Every job runs inside a **jail** ([security](security.md)): its own process tree
 ### What is published
 
 Only the fields the class declares (`output_keys`), capped in length; for a failed command only its error lines, never stack traces. The full output of a
-failed command stays on the worker (mode 0600, 30 days) and is read with `arm-admin output <job>`. Before anything is published it is scanned by the guard
+failed command stays on the worker (mode 0600, 30 days) and is read with `arm-admin output <job>`; a succeeded command's output is kept too, for 7 days by default (see *Full output*). Before anything is published it is scanned by the guard
 ([security](security.md)).
 
 ### Packages
@@ -129,7 +129,15 @@ A worker older than this release does not know `exclude` and refuses a registry 
 
 ### Full output
 
-A failed command's result says how much was cut and the one command that reads the rest: `only the error lines were sent; the full output is on WORKER: read it there with arm-admin output JOB`. Keeping the output of a job that succeeded is not built yet (backlog).
+A failed command's result says how much was cut and the one command that reads the rest: `only the error lines were sent; the full output is on WORKER: read it there with arm-admin output JOB`. A job that succeeded keeps its output too, for a shorter time (below).
+
+**Kept output of a job that succeeded**
+
+- **What and where:** the output of a command that ended well, in the worker's own output folder (folder 0700, file 0600, the same place as a failed command's), never in the results repository. The result's note says so and gives the command: `the full output is kept on WORKER for 7 days: read it there with arm-admin output JOB`.
+- **How long and how much:** 7 days by default (`output.keep_days`). One job keeps at most 256 KB (`output.max_job_kb`); a longer output keeps its beginning, and both the result's note and `arm-admin output JOB` say how many characters were cut. All kept output of succeeded jobs together stays within 100 MB (`output.max_total_mb`): the oldest is dropped first.
+- **Expired or never kept:** `arm-admin output JOB` says there is none, and that it was never kept, has expired (failed: 30 days, succeeded: `output.keep_days`) or was dropped to stay within the size limit.
+- **Turn it off:** `arm-setup install --set output.keep_days=0` keeps none (files already kept go at the next clean-up).
+- **Security:** it is stored only after the output guard has cleared the full output, with the same rules as a published result. A result the guard withheld (a hit or a decoy) is quarantined as before and nothing of it goes into this folder. A class that declares `output_keys` publishes only those fields, so nothing beyond them is kept either.
 
 ## Adopting a profile result automatically
 

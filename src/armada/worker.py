@@ -687,6 +687,13 @@ class Worker:
             hits.append("canary")                            # a decoy credential in the full output is a breach even if it was not going to be sent
         if hits:
             self.trip(res, hits)
+        elif st == "ok" and kind not in ("profile", "privileged") and not cls.get("output_keys"):
+            cut = self.keeper.keep_ok(jid, out)              # only what the guard just cleared, and only where the class did not limit what may leave
+            if cut is not None:
+                days = plural(self.keeper.ok_days, "day")
+                line = f"the full output is kept on {self.s.product} for {days}: read it there with `arm-admin output {jid}`" if not cut else \
+                    f"the first {self.keeper.ok_job_kb} KB of the output is kept on {self.s.product} for {days} ({plural(cut, 'character')} cut): read it there with `arm-admin output {jid}`"
+                res["note"] = "; ".join(x for x in (res.get("note"), line) if x)
         if kind == "profile":
             rules = registry.profiling_rules(reg)
             res["profile"] = {"argv": argv, **meta, "files": sorted(files),

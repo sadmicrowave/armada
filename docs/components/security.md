@@ -65,6 +65,8 @@ names, paths or addresses; those stay in the log. Channels: the log, syslog, and
 
 `arm-admin quarantine` lists and reads withheld results, and `arm-admin unlock` clears the lock after you have looked.
 
+Kept output stays on the worker only (folder 0700, files 0600), never in the results repository: a failed command's full output for 30 days, a succeeded command's for 7 days by default (`output.keep_days`; 0 keeps none), capped per job and in total. A succeeded command's output is stored only after the guard cleared it; a withheld result is never kept this way.
+
 ### Accounts and files
 
 | Account | Can | Cannot |

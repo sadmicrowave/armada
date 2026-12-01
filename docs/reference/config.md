@@ -73,6 +73,14 @@ Every setting of `armada.toml`, with its default. The file is read from `~/.conf
 |---|---|---|---|
 | `keep_days` | `30` | int | software built on this worker for a class (its npm and pip packages) is removed when it has not been used for this many days, and rebuilt on the next run (the result says so); one that a job is using is never removed. Under disk pressure the least recently used go first |
 
+## [output]
+
+| Setting | Default | Allowed | What it does |
+|---|---|---|---|
+| `keep_days` | `7` | int | days the full output of a job that succeeded stays on this worker, so you can read it with arm-admin output after the result came back; 0 keeps none. Output the guard withheld is never kept this way. Oldest goes first when the total is over max_total_mb |
+| `max_job_kb` | `256` | int | the most output kept for one succeeded job, in KB; a longer output keeps its beginning and the result says it was cut |
+| `max_total_mb` | `100` | int | the most kept output of succeeded jobs this worker holds in total, in MB; the oldest is dropped first |
+
 ## [isolation]
 
 | Setting | Default | Allowed | What it does |

@@ -66,6 +66,11 @@ ipv6 = "enabled"                # enabled | disabled. disabled turns IPv6 off on
 
 [packages]
 keep_days = 30                   # software built on this worker for a class (its npm and pip packages) is removed when unused for this many days, and rebuilt on the next run (the result says so); one a job is using is never removed. Under disk pressure the least recently used go first
+[output]
+keep_days = 7                    # days the full output of a job that succeeded stays on this worker (read it with arm-admin output); 0 keeps none. Output the guard withheld is never kept this way
+max_job_kb = 256                 # the most output kept for one succeeded job, in KB; a longer output keeps its beginning and the result says it was cut
+max_total_mb = 100               # the most kept output of succeeded jobs in total, in MB; the oldest is dropped first
+
 [health]
 silent_hours = 24              # a worker whose latest reading is older than this many hours is silent: no new job is placed on it, and a job sent to it with no result by then is lost (queued again only if its class is repeatable)
 
