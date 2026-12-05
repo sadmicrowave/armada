@@ -62,7 +62,8 @@ check "the results the old release recorded are still there" bash -c "test $(rgi
 check "the step unit has no placeholder left and no limits (none were asked for)" bash -c "! grep -q '{{' /etc/systemd/system/$NAME-step.service && ! test -e /etc/systemd/system/$NAME-step.service.d/resources.conf"
 check "nothing failed and the loop is still running" bash -c "! systemctl is-active $NAME-fetch.timer $NAME-step.timer $NAME-registry-sync.timer | grep -qv '^active$' && ! systemctl --failed --no-legend | grep -q $NAME"
 systemctl start $NAME-registry-sync.service
-check "the lockdown from before the upgrade got a root record" grep -q 2026-01-01 /var/lib/$NAME-helper/lockdown
+check "the lockdown socket the old tool does not know is installed and listening" systemctl is-active $NAME-helper-lock.socket
+check "the lockdown from before the upgrade got a root record" grep -q breach /var/lib/$NAME-helper/lockdown
 runuser -u $WORKER -- rm -f /var/lib/$NAME/state/lockdown
 check "which the worker account cannot clear" bash -c "/usr/local/bin/arm-worker status 2>&1 | grep -E 'Tampering +FOUND'"
 $UPD --unlock >/tmp/e2e-unlock.out 2>&1

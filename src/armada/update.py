@@ -318,7 +318,6 @@ def registry_sync(cfg, *, run=None, install_packages=None, now=time.time, out=No
 def sync_helper_socket(cfg, *, systemctl=None, prefix="/"):
     """Run the root helper's socket on every worker: it holds the lockdown record, and runs approved root-level actions. Returns what it did."""
     systemctl = systemctl or real_systemctl
-    unit = cfg.unit("helper.socket")
     try:                                                 # the helper's unit makes this folder writable; systemd refuses to start it at all when the folder is missing
         folder = _dest(prefix, cfg.path("helper_state"))
         folder.mkdir(parents=True, exist_ok=True)
@@ -326,11 +325,38 @@ def sync_helper_socket(cfg, *, systemctl=None, prefix="/"):
         carry_over_lockdown(cfg, folder, prefix=prefix)
     except OSError as e:
         return f"could not prepare the helper's state folder ({e.strerror or type(e).__name__})"
+    units = [cfg.unit("helper.socket")]
     try:
-        systemctl("enable", "--now", unit)
-    except (subprocess.CalledProcessError, OSError):
-        return f"could not start {unit}"
+        add_lock_units(cfg, systemctl=systemctl, prefix=prefix)
+        if _dest(prefix, f"/etc/systemd/system/{cfg.unit('helper-lock.socket')}").exists():
+            units.append(cfg.unit("helper-lock.socket"))
+    except (OSError, subprocess.SubprocessError, render.RenderError) as e:
+        return f"could not install {cfg.unit('helper-lock.socket')} ({e})"
+    for unit in units:
+        try:
+            systemctl("enable", "--now", unit)
+        except (subprocess.CalledProcessError, OSError):
+            return f"could not start {unit}"
     return "started"
+
+
+def add_lock_units(cfg, *, systemctl, prefix="/", run=None):
+    """An upgrade is installed by the OLD update tool, which does not know these units: write any that is missing, from the installed release in the release clone.
+    Without that clone or release there is nothing to do here (the next install writes them)."""
+    run = run or real_run
+    missing = [u for u in ("helper-lock.service", "helper-lock.socket") if not _dest(prefix, f"/etc/systemd/system/{cfg.unit(u)}").exists()]
+    clone, mark = _dest(prefix, cfg.path("source_clone")), _dest(prefix, cfg.path("installed_rev"))
+    if not missing or not clone.is_dir() or not mark.is_file():
+        return
+    rev, texts = mark.read_text().strip(), {}
+    for u in missing:
+        rc, text = run(["git", "-C", str(clone), "show", f"{rev}:templates/systemd/{u}.in"])
+        if rc:
+            return
+        texts[u] = render.render(text, render.values_for(cfg))
+    for u, text in texts.items():
+        _write_atomic(_dest(prefix, f"/etc/systemd/system/{cfg.unit(u)}"), text, 0o644)
+    systemctl("daemon-reload")
 
 
 def carry_over_lockdown(cfg, folder, *, prefix="/"):

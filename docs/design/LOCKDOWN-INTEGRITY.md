@@ -35,10 +35,12 @@ The root helper already exists for this kind of job: it checks the administrator
 
 ## As built
 
-- The root record is `<state_root>-helper/lockdown` (0644, folder 0711 so the worker can open it by name only). The helper's own log is `lockdown.log` there. A repeated lock request writes nothing. A signed order does not remove a `since` that was already unlocked once (the worker names `since`, so an old order could otherwise be matched again).
+- The worker asks for a lock with a datagram on `/run/<name>-helper-lock.sock` (`helper-lock.socket`, 0660 root:worker) and looks for the root record; the helper's stream socket is the fallback. After an upgrade installed by the old update tool, the registry sync writes these two units from the installed release.
+- The record's `since` is the time root took it, not a value from the request.
+- The root record is `<state_root>-helper/lockdown` (0644, folder 0711 so the worker can open it by name only). The helper's own log is `lockdown.log` there. A repeated lock request writes nothing. A signed order does not remove a `since` that was already unlocked once.
 - A folder from an earlier release that the worker cannot enter counts as "no record": only root can have made it so.
 - If the helper does not answer when a lockdown starts, the worker is still locked, `status` says the record is not held, and each pass asks again.
-- Upgrade: the registry sync starts the socket and copies an existing lockdown once.
+- Upgrade: the registry sync starts the sockets and copies an existing lockdown once.
 - Rolling back to an earlier release: it ignores the root record.
 
 ## Scope
