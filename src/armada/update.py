@@ -352,7 +352,7 @@ def carry_over_lockdown(cfg, folder, *, prefix="/"):
         try:
             if stat.S_ISREG(os.fstat(fd).st_mode):
                 record = json.loads(os.read(fd, 65536).decode())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):            # RecursionError: very deeply nested JSON
             pass
         finally:
             os.close(fd)
