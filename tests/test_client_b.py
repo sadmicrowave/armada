@@ -1,4 +1,5 @@
 """Part 2 of 2 of the test_client tests (Repo, Prune, EndToEnd, Waiting, Config, WaitingChip, FasterPolling)."""
+import contextlib
 import io
 import json
 import os
@@ -22,6 +23,13 @@ class Repo(RepoFixture):
     def test_clone_is_idempotent(self):
         self.assertEqual([w for w, _ in self.repos.clone_all(self.home)], ["exists", "exists"])
         self.assertTrue(self.repos.is_set_up())
+
+    def test_a_home_written_with_a_tilde_is_not_made_under_the_current_folder(self):
+        (self.tmp / "cwd").mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}), contextlib.chdir(self.tmp / "cwd"):
+            self.repos.clone_all("~/fresh")
+        self.assertTrue((self.tmp / "fresh").is_dir())
+        self.assertFalse((self.tmp / "cwd" / "~").exists())
 
     def test_a_clone_that_is_already_there_follows_the_address_the_configuration_now_says(self):
         """Seen on a real machine: set up again for another connection, the clones kept the old address, so jobs were sent and read the old way."""
