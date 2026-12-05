@@ -33,7 +33,7 @@ The worker side is `open(r"\\.\pipe\armada-lock", "r+b", buffering=0)` in place 
 
 The reply is never trusted on its own: after a `lock` or `unlock` the worker looks at the record file, which only the keeper or an administrator can create or remove. A program that imitates the pipe can therefore refuse or mislead a reply, not create or remove a record.
 
-**Verifying an unlock.** As on Linux: the keeper runs `approvals.check_control` on the order against `config\approvers`, requires `action == "unlock"` and `rec["lock"]` equal to the record's `since`, then removes the record. It needs Windows' own `ssh-keygen.exe` (the task sets that folder first on its `PATH`).
+**Verifying an unlock.** As on Linux: the keeper runs `approvals.check_control` on the order against `config\approvers`, requires `action == "unlock"` and `rec["lock"]` equal to the record's `since`, refuses a `since` that `lockdown.log` shows was already unlocked, then removes the record. It needs Windows' own `ssh-keygen.exe` (the task sets that folder first on its `PATH`).
 
 **Before registering a SYSTEM task**, the installer must check that the armada root, `release\`, `tools\` and `config\` are owned by SYSTEM or Administrators and that no other account can write them, and refuse otherwise. SYSTEM will execute code from there, which nothing does today.
 
@@ -55,7 +55,7 @@ The reply is never trusted on its own: after a `lock` or `unlock` the worker loo
 
 **Unlock, signed.** `arm-admin unlock` signs and publishes the order; the worker passes it to the keeper; the keeper verifies and removes the record; the worker removes its own file. This needs `config\approvers`: `add-worker` and `update` write it from the administrator computer's approval public key, in the same format as on Linux.
 
-**Unlock, as administrator.** The counterpart of `sudo arm-update --unlock`: `arm-admin unlock --ssh` runs one PowerShell script as the administrator account that removes the record, then the worker's file, and appends to `lockdown.log`. Someone at the machine can do the same from an elevated prompt. For Windows workers, every message that now names `sudo arm-update --unlock` or `arm-worker unlock` must name this instead (`unlock_command`, `cmd_unlock`, `LockHeld`, the alert's next steps).
+**Unlock, as administrator.** The counterpart of `sudo arm-update --unlock`: `arm-admin unlock --ssh` runs one PowerShell script as the administrator account that removes the record, then the worker's file, and appends to `lockdown.log` an `unlock` event carrying the removed record's `since`, as `helper.release` does. Without it an already signed order could be matched again. Someone at the machine can do the same from an elevated prompt. For Windows workers, every message that now names `sudo arm-update --unlock` or `arm-worker unlock` must name this instead (`unlock_command`, `cmd_unlock`, `LockHeld`, the alert's next steps).
 
 **Upgrade.** `arm-admin update` and a repeat `add-worker` first check over SSH, as the administrator, whether either lockdown file exists. If so they stop and say to unlock first. A locked worker cannot pass the update's self-test job anyway, and this way SYSTEM never has to copy a file from a worker-writable folder, so there is no carry-over code. Otherwise the order is: swap the release, write `approvers`, create `state-helper`, register and start `armada-lock`, check it answers, start the worker. A failed step uses the existing rollback; the earlier release ignores the record and the keeper task is removed. `arm-setup uninstall` removes the task too.
 
@@ -75,7 +75,7 @@ The reply is never trusted on its own: after a `lock` or `unlock` the worker loo
 
 ## 5. Testing
 
-**With fakes, on any computer:** the lock, unlock and refusal cases through `lockdown_op` (wrong signature, wrong lockdown, expired, not an unlock order, unreadable record, removal refused); `Lockdown` with a Windows-style `root_file` and a fake `ask`; request size and deadline handling with a fake pipe; the generated PowerShell for the folder, task, administrator unlock, uninstall and the locked-update refusal; the messages naming the right command.
+**With fakes, on any computer:** the lock, unlock and refusal cases through `lockdown_op` (wrong signature, wrong lockdown, already unlocked once, expired, not an unlock order, unreadable record, removal refused); `Lockdown` with a Windows-style `root_file` and a fake `ask`; request size and deadline handling with a fake pipe; the generated PowerShell for the folder, task, administrator unlock, uninstall and the locked-update refusal; the messages naming the right command.
 
 **Still to do on a real Windows 11 machine with the built code, run as `armworker` through a task** (section 6 covers parts of 1 to 4 and 6 with a harness):
 
