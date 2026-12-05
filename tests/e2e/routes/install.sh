@@ -81,6 +81,7 @@ else
   cat $H/$WORKER/.aws/credentials >/dev/null 2>&1
   wait_for 25 test -e /var/lib/$NAME/state/lockdown
   check "the worker locked itself down" test -e /var/lib/$NAME/state/lockdown
+  check "the root helper holds that lock too" test -f /var/lib/$NAME-helper/lockdown
   check "arm-admin status reports it" bash -c "as_admin arm-admin status 2>&1 | grep -qi -E 'lock|breach'"
   /usr/local/sbin/arm-update --unlock >/dev/null 2>&1
   check "it can be unlocked" bash -c "! test -e /var/lib/$NAME/state/lockdown && ! test -e /var/lib/$NAME-helper/lockdown"

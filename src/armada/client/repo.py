@@ -74,7 +74,7 @@ class ClientRepos:
 
     def clone_all(self, home):
         """Clone whichever of the two repos is missing. Returns [(what, path)] for each that was cloned or already there."""
-        Path(home).mkdir(parents=True, exist_ok=True)
+        Path(home).expanduser().mkdir(parents=True, exist_ok=True)          # the configuration keeps "~"
         rows = []
         for path, url in ((self.queue, self.queue_url), (self.results, self.results_url)):
             if (path / ".git").exists() or (path / "HEAD").exists():
