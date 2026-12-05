@@ -22,4 +22,4 @@
 
 **Project papers**
 
-- [Security review of the original install](REVIEW.md) · [Design](DESIGN.md) · [Command-set decisions](design/COMMANDS.md) · [Several workers](design/SEVERAL-WORKERS.md) · [Transports (design)](design/TRANSPORTS.md).
+- [Security review of the original install](REVIEW.md) · [Design](DESIGN.md) · [Command-set decisions](design/COMMANDS.md) · [Several workers](design/SEVERAL-WORKERS.md) · [Transports (design)](design/TRANSPORTS.md) · [Lockdown integrity (design, not built)](design/LOCKDOWN-INTEGRITY.md).
