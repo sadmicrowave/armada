@@ -6,7 +6,7 @@ Status: design only, not built. Finding P2 (pentest ARM-4); related S5 (the secu
 
 The lockdown is one file, `<state>/lockdown`, owned by the worker account. `Lockdown.locked()` (`src/armada/alerts.py`) reads it and nothing else. Anything running as the worker account can `rm` it, and the worker then runs jobs again with no signature, no `arm-admin unlock` and no trace. Confirmed live: after the delete, `arm-admin status` said "NOT LOCKED" and the step service carried on. The one real unlock path, a signed `unlock` order (`Worker._carry_out`, `approvals.check_control`), is bypassed by the delete.
 
-The threat is a taken-over worker account (or a job that escaped its jail and reached `<state>`). A job inside the bubblewrap jail does not see the state folder; the unshare jail did (S1, fixed on this branch).
+The threat is a taken-over worker account (or a job that escaped its jail and reached `<state>`). A job inside the bubblewrap jail does not see the state folder; the unshare jail did (S1, since fixed).
 
 ## The smallest change: a root-owned copy that only a signed order can remove
 
