@@ -116,7 +116,7 @@ class Context:
         seclog = guard.SecurityLog(state / "security.log")
         lock = alerts.Lockdown(state, notifier, seclog, product=name, remind_at=cfg.alerts.remind_hours, repeat_h=cfg.alerts.remind_repeat_h,
                               **({} if plat.name() == "windows" else {"root_file": Path(cfg.path("helper_state")) / "lockdown",
-                                                                       "ask": lambda request: privileged.ask(cfg.path("helper_socket"), request)}))
+                                                                       "ask": lambda request: privileged.ask_lockdown(cfg.path("helper_socket"), cfg.path("lock_socket"), Path(cfg.path("helper_state")) / "lockdown", request)}))
         keeper = results.OutputKeeper(state, ok_days=int(cfg.output.keep_days), ok_job_kb=int(cfg.output.max_job_kb), ok_total_mb=int(cfg.output.max_total_mb))
         sensors = runner.default_sensors()
         pk = packages.Packages(cfg.path("tools"), state / "profile-env", product=name, manifest_path=state / "apt-manifest.json",

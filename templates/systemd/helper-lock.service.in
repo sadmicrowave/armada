@@ -1,0 +1,18 @@
+[Unit]
+Description={{name}} lockdown holder (writes the root-owned lockdown record; it can only lock, never unlock)
+
+[Service]
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONPATH={{lib}}
+Environment=ARM_CONFIG={{config}}/armada.toml
+ProtectSystem=strict
+ReadWritePaths={{state_root}}-helper
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+LockPersonality=yes
+ExecStart=/usr/bin/python3 -m armada.helper --locks
