@@ -1,6 +1,6 @@
 # Lockdown integrity: un-locking must need something the worker cannot forge
 
-Status: design only, not built. Finding P2 (pentest ARM-4); related S5 (the security log can be truncated).
+Status: built (the owner accepted the answers at the end). Finding P2 (pentest ARM-4); related S5 (the security log can be truncated).
 
 ## The problem
 
@@ -12,18 +12,10 @@ The threat is a taken-over worker account (or a job that escaped its jail and re
 
 The root helper already exists for this kind of job: it checks the administrator's signature against the root-owned `approvers` file and keeps root-owned state in `<state_root>-helper`.
 
-1. **Engage.** When the worker trips the guard it still writes `<state>/lockdown` (so nothing else changes), and also asks the helper over its socket for `{"op": "lock", "record": ...}`. The helper accepts this from the worker's uid with no approval (locking is always safe), and writes `<state_root>-helper/lockdown` (root, 0644, created with `O_EXCL`; a second event only appends to its own `events` list).
+1. **Engage.** When the worker trips the guard it still writes `<state>/lockdown` (so nothing else changes), and also asks the helper over its socket for `{"op": "lock", "record": ...}`. The helper accepts this from the worker's uid with no approval (locking is always safe), and writes `<state_root>-helper/lockdown` (root, 0644, written whole and never over an existing one).
 2. **Check.** `Lockdown.locked()` returns locked if EITHER file exists. The worker can read the root file but cannot delete or edit it. Deleting its own file changes nothing.
-3. **Unlock.** `Lockdown.clear()` (already reached only from `_carry_out` for a signed order, and the local `cmd_unlock`) sends `{"op": "unlock", "order": <signed control text>}` to the helper. The helper verifies the signature with `approvals.check_control` against the root-owned `approvers` file, checks `rec["lock"]` equals the `since` in the root record, then removes the root file. Only then does the worker remove its own copy. The local `arm-worker unlock` (run by the admin on the machine as root or by sudo) can remove both files directly, because root is the admin account there; as the worker account it must fail.
+3. **Unlock.** `Lockdown.clear()` (already reached only from `_carry_out` for a signed order, and the local `cmd_unlock`) sends `{"op": "unlock", "order": <signed control text>}` to the helper. The helper verifies the signature with `approvals.check_control` against the root-owned `approvers` file, checks `rec["lock"]` equals the `since` in the root record, then removes the root file. Only then does the worker remove its own copy. Root on the machine uses `sudo arm-update --unlock`.
 4. **Audit.** The helper appends each lock and unlock to a root-owned log (the S5 truncation then no longer decides whether the worker is locked).
-
-Files touched: `helper.py` (two ops, no new socket), `alerts.py` (`engage`, `locked`, `clear`), `cli.py` (`cmd_unlock`), the helper unit's `ReadWritePaths`, tests with the fake helper in `tests/test_helper.py` and `tests/test_alerts.py`. About 150 lines.
-
-## Why this was not built now
-
-- It changes the helper's protocol (today it only runs signed privileged jobs) and needs the helper socket on every worker. A worker with no privileged pack has no helper installed, so installing it becomes a requirement of every install. That is an install-shape decision.
-- Update path: workers with an existing lockdown file at upgrade time must be migrated (copy to the root file once, by `arm-setup update`).
-- It needs a real-machine test (root-owned file, socket permissions) in a disposable machine, which is beyond a fix on fakes.
 
 ## Alternatives
 
@@ -34,9 +26,21 @@ Files touched: `helper.py` (two ops, no new socket), `alerts.py` (`engage`, `loc
 | Re-derive lock state from the security log | No new files | The log is worker-writable and truncatable (S5); needs a root-held chain head first |
 | Publish the lock to the results repository and have clients refuse | Already half there (`security.json`) | Direct has no repository; the client gate does not stop the worker running what is already queued |
 
-## Open questions for the owner
+## Decisions
 
-1. Is it acceptable that every worker installs the helper (socket and unit), even with no privileged pack?
-2. On unlock: signed order only, or may a local root `arm-worker unlock` also remove the root record? (Recommended: yes, root on the machine is already trusted.)
-3. Should a missing worker-owned lockdown file with an existing root record be reported as "tampering" in `arm-admin status` and the security log? (Recommended: yes, one line.)
-4. Should the helper also hold a root-owned chain head of the security log, closing S5 with the same mechanism?
+1. Every worker runs the helper's socket, with or without a root-level action. The units were already installed everywhere; only the condition went.
+2. Root on the machine may unlock without a signed order, with `sudo arm-update --unlock`. `arm-worker unlock` always runs as the worker account, so it cannot be that route and now says so. `arm-admin unlock` over SSH and the tripwire test use the root command.
+3. A missing worker-owned file beside a root record is shown by `status` as tampering and written to the security log once per lockdown.
+4. The helper does not hold a chain head for the security log (S5): separate work.
+
+## As built
+
+- The root record is `<state_root>-helper/lockdown` (0644, folder 0711 so the worker can open it by name only). The helper's own log is `lockdown.log` there. A repeated lock request writes nothing.
+- A folder from an earlier release that the worker cannot enter counts as "no record": only root can have made it so.
+- If the helper does not answer when a lockdown starts, the worker is still locked, `status` says the record is not held, and each pass asks again.
+- Upgrade: the registry sync starts the socket and copies an existing lockdown once.
+- Rolling back to an earlier release: it ignores the root record.
+
+## Scope
+
+The root-held record is Linux only for now. The security log is separate work.

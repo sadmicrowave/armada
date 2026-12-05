@@ -446,6 +446,11 @@ class ServerSetup:
         for t in timers:
             self.run(["systemctl", "enable", "--now", t], step="start the timers")
         self.note("timers", "planned" if self.dry_run else "running", ", ".join(timers))
+        if self.dry_run:
+            self.note("root helper", "planned", cfg.unit("helper.socket"))
+            return
+        state = update.sync_helper_socket(cfg, systemctl=lambda *a: self.run(["systemctl", *a], step="start the root helper"), prefix=str(self.host.root))
+        self.note("root helper", "running" if state == "started" else "failed", cfg.unit("helper.socket") if state == "started" else state)
 
     @property
     def waiting(self):

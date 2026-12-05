@@ -36,6 +36,7 @@ check "the worker has no root-equivalent groups" bash -c "! id -nG $WORKER | gre
 check "the state folder is not world readable" bash -c "! stat -c %a /var/lib/$NAME/state | grep -q '[0-7][0-7][1-7]'"
 AUDIT_OK=1; case "$(systemctl is-enabled auditd 2>/dev/null)" in masked*) AUDIT_OK="allow-auditd";; esac
 audit_run() { (cd $SRC && PYTHONPATH=$SRC/src ARM_CONFIG=/etc/$NAME/armada.toml python3 -m armada.setup audit 2>&1); }
+audit_run >/tmp/e2e-audit.out 2>&1 || true          # saved with the logs: a failing audit row must be readable afterwards
 if [ "$AUDIT_OK" = "allow-auditd" ]; then
   check "the audit command agrees (the missing kernel audit on this machine is the one allowed failure)" bash -c "$(declare -f audit_run); export SRC NAME; ! audit_run | grep -E '^ +FAIL' | grep -v auditd-canaries | grep -q ."
 else
@@ -81,9 +82,28 @@ else
   wait_for 25 test -e /var/lib/$NAME/state/lockdown
   check "the worker locked itself down" test -e /var/lib/$NAME/state/lockdown
   check "arm-admin status reports it" bash -c "as_admin arm-admin status 2>&1 | grep -qi -E 'lock|breach'"
-  runuser -u $WORKER -- /opt/$NAME/bin/$NAME unlock >/dev/null 2>&1
-  check "it can be unlocked" bash -c "! test -e /var/lib/$NAME/state/lockdown"
+  /usr/local/sbin/arm-update --unlock >/dev/null 2>&1
+  check "it can be unlocked" bash -c "! test -e /var/lib/$NAME/state/lockdown && ! test -e /var/lib/$NAME-helper/lockdown"
 fi
+
+step "The worker account cannot clear a lockdown"
+# set the lock the way the worker does (this needs no kernel audit), then try everything the worker account can do
+as_worker() { runuser -u $WORKER -- env PYTHONPATH=/opt/$NAME/lib ARM_CONFIG=/etc/$NAME/armada.toml "$@"; }
+as_worker python3 -m armada.cli canary-alarm "e2e" >/dev/null 2>&1
+check "the root helper holds the lock" test -f /var/lib/$NAME-helper/lockdown
+as_worker rm -f /var/lib/$NAME-helper/lockdown 2>/dev/null
+as_worker rm -f /var/lib/$NAME/state/lockdown
+check "the worker account cannot remove the root record" test -f /var/lib/$NAME-helper/lockdown
+check "and it is still locked, and says why" bash -c "/usr/local/bin/arm-worker status 2>&1 | grep -E 'Tampering +FOUND'"
+as_worker python3 -m armada.cli unlock >/dev/null 2>&1
+check "its own unlock command is refused" test -f /var/lib/$NAME-helper/lockdown
+as_worker python3 -c 'from armada import config, privileged; print(privileged.ask(config.load().path("helper_socket"), {"op": "unlock", "order": "{}"}))' >/tmp/e2e-order.out 2>&1
+check "an unsigned order to the helper is refused" grep -q refused /tmp/e2e-order.out
+check "root on the machine can unlock it" bash -c "/usr/local/sbin/arm-update --unlock >/dev/null 2>&1; ! test -e /var/lib/$NAME-helper/lockdown"
+as_worker python3 -m armada.cli canary-alarm "e2e signed" >/dev/null 2>&1
+check "it is locked again" test -f /var/lib/$NAME-helper/lockdown
+wait_for 36 bash -c "$(declare -f as_admin); ADMIN=$ADMIN H=$H; as_admin arm-admin unlock --yes >/tmp/e2e-signed.out 2>&1; ! test -e /var/lib/$NAME-helper/lockdown"
+check "the administrator's signed order unlocks it, with no login" bash -c "! test -e /var/lib/$NAME-helper/lockdown && ! test -e /var/lib/$NAME/state/lockdown && grep -q 'signed order' /var/lib/$NAME-helper/lockdown.log"
 
 step "Installing a release again is safe"
 rev=$(git -C $SRC rev-parse HEAD 2>/dev/null || true)

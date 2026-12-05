@@ -133,7 +133,7 @@ class SignedOrders(SignedApprovalsFixture):
         self.assertEqual(self.ssh.calls, ["arm-worker cancel job-b"])
         self.worker_publishes(capacity=4)
         self.admin("unlock")
-        self.assertEqual(self.ssh.calls[-1], "arm-worker unlock")
+        self.assertEqual(self.ssh.calls[-1], "sudo arm-update --unlock")
 
 
 class CleanCommand(SignedApprovalsFixture):

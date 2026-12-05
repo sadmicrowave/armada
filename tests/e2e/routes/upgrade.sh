@@ -48,6 +48,8 @@ t = t.replace("[updates]", '[updates]\nsource = "https://releases.example.test/a
 open(p, "w").write(t)
 PY
 grep -n -A3 '^\[updates\]' /etc/$NAME/armada.toml
+# the worker is locked when the upgrade arrives (the old release has only its own file): the registry sync gives it the root record
+runuser -u $WORKER -- sh -c "echo '{\"kind\": \"breach\", \"since\": \"2026-01-01T00:00:00Z\"}' > /var/lib/$NAME/state/lockdown"
 $UPD --rev $NEW_REV >/tmp/e2e-upgrade.out 2>&1; rc=$?
 tail -15 /tmp/e2e-upgrade.out
 check "the old update tool installed the current release (rc $rc)" test $rc -eq 0
@@ -59,6 +61,12 @@ check "the worker's state survived" test "$(cat /var/lib/$NAME/state/e2e-marker)
 check "the results the old release recorded are still there" bash -c "test $(rgit -C /var/lib/$NAME/results log --oneline 2>/dev/null | wc -l) -ge $RES_BEFORE"
 check "the step unit has no placeholder left and no limits (none were asked for)" bash -c "! grep -q '{{' /etc/systemd/system/$NAME-step.service && ! test -e /etc/systemd/system/$NAME-step.service.d/resources.conf"
 check "nothing failed and the loop is still running" bash -c "! systemctl is-active $NAME-fetch.timer $NAME-step.timer $NAME-registry-sync.timer | grep -qv '^active$' && ! systemctl --failed --no-legend | grep -q $NAME"
+systemctl start $NAME-registry-sync.service
+check "the lockdown from before the upgrade got a root record" grep -q 2026-01-01 /var/lib/$NAME-helper/lockdown
+runuser -u $WORKER -- rm -f /var/lib/$NAME/state/lockdown
+check "which the worker account cannot clear" bash -c "/usr/local/bin/arm-worker status 2>&1 | grep -E 'Tampering +FOUND'"
+$UPD --unlock >/tmp/e2e-unlock.out 2>&1
+check "root unlocks it" bash -c "! test -e /var/lib/$NAME-helper/lockdown && ! test -e /var/lib/$NAME/state/lockdown"
 check "a job goes through the loop after the upgrade" bash -c "as_admin arm-run submit sys-status --wait --timeout 240 >/tmp/e2e-job.out 2>&1"
 $UPD --rev $NEW_REV >/tmp/e2e-settle.out 2>&1          # the first install ran the OLD tool's code, so it may render a file (the sudoers rule) a little differently from the new code: one more run settles that, and that run is the new tool on its own release
 $UPD --rev $NEW_REV >/tmp/e2e-again.out 2>&1

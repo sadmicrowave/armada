@@ -6,7 +6,12 @@ import socket
 
 def call(sock_path, job_bytes, approval_text, timeout=60, connect=socket.socket):
     """Returns the helper's answer {status, note, exit_code, output}. A helper that is not there is an error answer, not an exception."""
-    body = json.dumps({"job_b64": base64.b64encode(job_bytes).decode(), "approval": approval_text}).encode()
+    return ask(sock_path, {"job_b64": base64.b64encode(job_bytes).decode(), "approval": approval_text}, timeout, connect)
+
+
+def ask(sock_path, request, timeout=20, connect=socket.socket):
+    """One request to the root helper; the same answers as `call`."""
+    body = json.dumps(request).encode()
     s = connect(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         s.settimeout(timeout)
@@ -20,7 +25,7 @@ def call(sock_path, job_bytes, approval_text, timeout=60, connect=socket.socket)
                 break
             data += chunk
     except FileNotFoundError:
-        return {"status": "error", "note": "the root helper is not running on this worker (it starts when the registry has a root-level action)", "output": ""}
+        return {"status": "error", "note": "the root helper is not running on this worker (the next registry sync starts it)", "output": ""}
     except (OSError, socket.timeout) as e:
         return {"status": "error", "note": f"the root helper could not be reached ({getattr(e, 'strerror', None) or type(e).__name__})", "output": ""}
     finally:

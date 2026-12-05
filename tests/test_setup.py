@@ -543,6 +543,7 @@ class ServerTests(ServerTestsFixture):
         self.assertIn("git@github-armada-queue:someone/armada-queue.git", " ".join(self.h.ran("runuser -u armworker -- git clone")[0]))
         self.assertTrue(self.h.ran("systemctl enable --now armada-fetch.timer"))
         self.assertTrue(self.h.ran("systemctl enable --now armada-step.timer"))
+        self.assertTrue(self.h.ran("systemctl enable --now armada-helper.socket"))          # a new worker can hold a lockdown at once, not from the first registry sync
         self.assertTrue(self.h.exists("/etc/armada/hardening.json"))
         self.assertEqual([c for c in self.h.calls if c[:2] == ["systemctl", "enable"] and "update.timer" in " ".join(c)], [])
 
@@ -902,7 +903,7 @@ class RootLevelAudit(unittest.TestCase):
 
     def test_an_install_without_one_has_no_such_row(self):
         self.assertNotIn("the sandbox for root-level actions is enforced", self.rows("classes: {}\n", "OPEN\n"))
-        self.assertNotIn("the root-level helper answers", self.rows("classes: {}\n", "OPEN\n"))
+        self.assertIn("the root-level helper answers", self.rows("classes: {}\n", "OPEN\n"))          # every worker: it holds the lockdown record
 
     def test_the_helper_is_asked_something_it_must_refuse_and_any_answer_shows_it_starts(self):
         h, cfg = FakeHost(), cfg_of()

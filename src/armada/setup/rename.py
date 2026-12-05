@@ -111,8 +111,7 @@ class Rename:
         enabled = [p for p in timers if h.run(["systemctl", "is-enabled", c.unit(p)]).out.strip() == "enabled"]
         if self.resumed and not enabled:
             # The earlier run had already switched the timers off, so what was running is no longer knowable. Start what a normal install runs, or the worker would be left stopped.
-            enabled = ["fetch.timer", "step.timer", "canary.timer", "registry-sync.timer"] + (["update.timer"] if c.updates.mode == "signed-tags" else []) \
-                + (["helper.socket"] if "actions:" in (h.read(c2.path("registry")) or "") else [])
+            enabled = ["fetch.timer", "step.timer", "canary.timer", "registry-sync.timer", "helper.socket"] + (["update.timer"] if c.updates.mode == "signed-tags" else [])
         out = [("Stop the services", [A("run", argv=["systemctl", "disable", "--now", c.unit(p)]) for p in timers]
                 + [A("run", argv=["systemctl", "stop", c.unit(p)]) for p in render.UNITS if p.endswith(".service") and "@" not in p and h.exists(f"/etc/systemd/system/{c.unit(p)}")])]
         out.append(("Move the folders", [A("run", argv=["mv", a, b]) for _, a, b in self.moves()]))

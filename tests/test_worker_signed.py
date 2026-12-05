@@ -228,6 +228,16 @@ class SignedOrders(SignedApprovalFixture):
         self.w.fetch()
         self.assertIsNotNone(self.lockdown.locked())
 
+    def test_an_unlock_the_root_helper_refuses_leaves_it_locked_and_says_why(self):
+        self.lockdown.engage("quarantine", "job-0009", {"private_ip"}, cls="echo")
+        held = self.signers.parent / "root-lockdown"
+        held.write_text(self.lockdown.file.read_text())
+        self.lockdown.root_file, self.lockdown.ask = held, lambda request: {"status": "refused", "note": "the helper said no"}
+        self.order("unlock", lock=self.lockdown.locked()["since"])
+        self.w.fetch()
+        self.assertIsNotNone(self.lockdown.locked())
+        self.assertTrue(any("the helper said no" in m for m in self.logged), self.logged)
+
     def test_an_order_signed_with_a_key_the_worker_does_not_trust_does_nothing(self):
         self.keygen("intruder")
         self.lockdown.engage("quarantine", "job-0009", {"private_ip"}, cls="echo")

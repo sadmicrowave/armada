@@ -7,6 +7,7 @@ While locked, reminders go out on a schedule (default 1, 6, 24 hours, then daily
 mean "all is well". Alerts stay short: they carry no class names, rule names, file paths or addresses; those are in the log.
 """
 import json
+import os
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -56,11 +57,19 @@ def reminders_due(elapsed_h, remind_at, repeat_h):
     return n
 
 
+class LockHeld(Exception):
+    """The root-owned lockdown record is still there, so nothing was unlocked. The message says why."""
+
+
 class Lockdown:
-    """The lock file, its reminders, and the two alerts. While `locked()` is true no job may start."""
+    """The lock file, its reminders, and the two alerts. While `locked()` is true no job may start.
+
+    The worker's own file can be deleted by anything running as the worker. So the root helper keeps a second record (`root_file`) the worker can read and
+    cannot remove; `ask(request) -> {status, note}` talks to the helper. A worker with no helper (Windows) passes neither."""
 
     def __init__(self, state, notifier, seclog, product="armada", next_steps=DEFAULT_NEXT_STEPS,
-                 remind_at=(1, 6, 24), repeat_h=24, clock=now):
+                 remind_at=(1, 6, 24), repeat_h=24, clock=now, root_file=None, ask=None):
+        self.root_file, self.ask = Path(root_file) if root_file else None, ask
         self.state, self.notifier, self.seclog = Path(state), notifier, seclog
         self.product, self.next_steps = product, next_steps
         self.remind_at, self.repeat_h, self.clock = list(remind_at), repeat_h, clock
@@ -69,15 +78,44 @@ class Lockdown:
     def file(self):
         return self.state / "lockdown"
 
-    def locked(self):
+    @staticmethod
+    def _read(path):
         try:
-            return json.loads(self.file.read_text())
+            doc = json.loads(path.read_text())
+            return doc if isinstance(doc, dict) else {"reason": "unreadable lockdown file"}
         except FileNotFoundError:
             return None                                          # the only case that means "not locked"
         except OSError as e:                                     # the file is there but cannot be read: fail closed, with the real reason
             return {"reason": f"the lockdown file cannot be read ({e.strerror or type(e).__name__})"}
         except ValueError:
             return {"reason": "unreadable lockdown file"}
+
+    def held(self):
+        """The root-owned record, or None."""
+        if self.root_file is None:
+            return None
+        # a folder this account may not enter was made by root before it held any record (the helper opens it when it writes one); the worker cannot change it
+        folder = self.root_file.parent
+        if folder.is_dir() and not os.access(folder, os.X_OK):
+            return None
+        return self._read(self.root_file)
+
+    def locked(self):
+        own = self._read(self.file)                              # read first: an unlock removes the root record first, so a missing own file is not mistaken
+        root = self.held()
+        if root is None:
+            return own
+        return {**root, "tampered": True} if own is None else root
+
+    def _secure(self, record):
+        """Ask the helper to hold the record. None when it does, else why not."""
+        if self.ask is None:
+            return None
+        answer = self.ask({"op": "lock", "record": record})
+        return None if answer.get("status") == "ok" else answer.get("note") or "the root helper did not answer"
+
+    def _write(self, record, why):
+        self.file.write_text(json.dumps({**record, **({"unsecured": why} if why else {})}))
 
     def public_status(self):
         """What may be published (security.json): that it is locked and since when, never details."""
@@ -94,7 +132,12 @@ class Lockdown:
         event = {"kind": kind, "job": job, "class": cls, "rules": sorted(rules)}
         self.seclog.append({**event, **({"detail": detail} if detail else {})})
         since = (previous or {}).get("since") or iso(self.clock())     # a second event does not restart the reminder clock
-        self.file.write_text(json.dumps({**event, "since": since, **({"detail": detail} if detail else {})}))
+        record = {**event, "since": since, **({"detail": detail} if detail else {})}
+        self._write(record, None)                                # locked from this moment, whether or not the helper answers
+        why = self._secure(record)
+        if why:
+            self._write(record, why)
+            self.notifier._log(f"the lockdown is not held by the root helper yet ({why}); trying again each pass")
         what = ("a job's output was withheld by the security guard" if kind == "quarantine" and cls is not None
                 else "a decoy credential was exposed in a job's output" if kind == "breach" and cls is not None
                 else "something read a decoy credential file")
@@ -109,19 +152,37 @@ class Lockdown:
                                        ("Next", self.next_steps.replace("\n", "; "))], tags="lock")
         return event
 
-    def clear(self):
-        """Unlock. Returns the state that was cleared, or None if it was not locked."""
+    def clear(self, order=None):
+        """Unlock. Returns the state that was cleared, or None if it was not locked. While the root record exists this needs the signed order text, which
+        the helper checks for itself; without it, or when the helper refuses, raises LockHeld and changes nothing."""
         st = self.locked()
         if not st:
             return None
+        if self.held() is not None:
+            if order is None or self.ask is None:
+                raise LockHeld("it takes a signed order (arm-admin unlock) or root on the worker (sudo arm-update --unlock)")
+            answer = self.ask({"op": "unlock", "order": order})
+            if answer.get("status") != "ok":
+                raise LockHeld(answer.get("note") or "the root helper did not answer")
         self.file.unlink(missing_ok=True)
+        (self.state / "lockdown-tamper").unlink(missing_ok=True)
         (self.state / "lockdown-reminders").unlink(missing_ok=True)
         self.seclog.append({"kind": "unlock", "was": st.get("job")})
         return st
 
     def remind_if_due(self):
-        """Call every pass while locked. Sends at most one reminder per call and never repeats one already sent. Returns True if it sent one."""
+        """Call every pass while locked. First: ask the helper again if it did not answer when the lock started, and log (once) a deleted lock file. Sends at most one reminder per call and never repeats one already sent. Returns True if it sent one."""
+        own = self._read(self.file)
+        if own and own.get("unsecured") and self.held() is None:     # only a lock the helper never took: a half-finished unlock is not locked again
+            record = {k: v for k, v in own.items() if k != "unsecured"}
+            if not self._secure(record):
+                self._write(record, None)
         st = self.locked()
+        if st and st.get("tampered"):
+            seen = self.state / "lockdown-tamper"
+            if not seen.exists() or seen.read_text() != str(st.get("since")):
+                self.seclog.append({"kind": "tamper", "detail": "the worker's lockdown file was removed without an unlock; still locked"})
+                seen.write_text(str(st.get("since")))
         since = parse_iso((st or {}).get("since"))
         if not st or since is None:
             return False
