@@ -1,6 +1,6 @@
 # Lockdown integrity on Windows (ARM-1)
 
-Status: design only, nothing built. Linux counterpart: [LOCKDOWN-INTEGRITY.md](LOCKDOWN-INTEGRITY.md). The mechanism was tried on a Windows 11 test VM with a throwaway harness (section 6). What section 6 does not list comes from reading the code and from documented Windows behaviour and is not verified.
+Status: design accepted (see Decisions), nothing built. Linux counterpart: [LOCKDOWN-INTEGRITY.md](LOCKDOWN-INTEGRITY.md). The mechanism was tried on a Windows 11 test VM with a throwaway harness (section 6). What section 6 does not list comes from reading the code and from documented Windows behaviour and is not verified.
 
 ## 1. The threat
 
@@ -112,15 +112,15 @@ A new account's task does not start until it has "log on as a batch job"; `winla
 
 Not verified: start at boot after a reboot, a remote client, the real `%ProgramData%\armada` layout and its ownership check, the first-instance failure when the name is taken, a job over Direct end to end, administrator unlock, update, rollback, uninstall, current `status` and `unlock` behaviour on a Windows worker.
 
-## Open questions
+## Decisions
 
-| # | Question | Recommendation |
-|---|---|---|
-| 1 | Keeper as SYSTEM, or a dedicated administrator account? | SYSTEM: no password to set or keep |
-| 2 | Accept a `ctypes` named-pipe server? | Yes; the drop folder is less code but riskier |
-| 3 | May `add-worker` and `update` write `config\approvers`? This also turns on signed approvals, cancel and kill for Windows | Yes |
-| 4 | Refuse to update a locked worker instead of carrying the lock over? | Refuse |
-| 5 | If the keeper cannot be registered, install without it? | No: fail with the real error |
-| 6 | Should the keeper also hold the security log's chain head (S5)? | Not now |
+Accepted by the owner.
+
+1. The keeper runs as SYSTEM: no password to set or keep.
+2. The channel is a named pipe served with `ctypes`; the drop folder is not used.
+3. `add-worker` and `update` write `config\approvers`. This also turns on signed approvals, cancel and kill for Windows.
+4. A locked worker is not updated; it is unlocked first. No lockdown is carried over.
+5. If the keeper cannot be registered, the install fails with the real error.
+6. The keeper does not hold the security log's chain head (S5): separate work.
 
 Suggested slices: (1) `approvers` plus the Windows unlock and status routes; (2) the keeper, its folder and the worker's client; (3) update, uninstall and the real-machine tests.
