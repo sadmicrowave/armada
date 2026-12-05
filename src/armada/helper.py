@@ -101,11 +101,31 @@ def hold(cfg, record, folder=None):
 def release(cfg, by):
     """Remove the root-owned record. The caller has already established the right to (a signed order, or being root). False when there was none."""
     try:
+        since = json.loads(lock_file(cfg).read_text()).get("since")
+    except (OSError, ValueError, AttributeError):
+        since = None
+    try:
         lock_file(cfg).unlink()
     except FileNotFoundError:
         return False
-    _note(state_dir(cfg), {"event": "unlock", "by": by})
+    _note(state_dir(cfg), {"event": "unlock", "by": by, "since": since})
     return True
+
+
+def _released(cfg, since):
+    """Was a lockdown of this `since` already removed? The worker names `since` when it asks to lock, so an old order must not match a second time."""
+    try:
+        lines = (state_dir(cfg) / "lockdown.log").read_text().splitlines()
+    except FileNotFoundError:
+        return False
+    for line in lines:
+        try:
+            event = json.loads(line)
+            if event.get("event") == "unlock" and event.get("since") == since:
+                return True
+        except (ValueError, AttributeError):             # a line cut short by a full disk
+            continue
+    return False
 
 
 def lockdown_op(req, cfg, now, log):
@@ -127,6 +147,8 @@ def lockdown_op(req, cfg, now, log):
         else:
             if rec.get("lock") != since:
                 ok, why = False, "it was signed for another lockdown, not the current one"
+            elif _released(cfg, since):
+                ok, why = False, "that lockdown was already unlocked once; run on the worker: sudo arm-update --unlock"
     if not ok:
         log(f"refused to unlock: {why}")
         return reply("refused", why)

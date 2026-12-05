@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -60,6 +61,24 @@ class Held(Fixture):
         self.assertTrue(self.lock.clear(order=self.order()))
         self.assertIsNone(self.lock.locked())
         self.assertFalse(helper.lock_file(self.cfg).exists())
+
+    def test_an_old_order_cannot_be_matched_again_by_asking_to_lock_with_its_since(self):
+        for unlock in (lambda order: self.lock.clear(order=order), lambda order: helper.release(self.cfg, "root")):
+            self.ask({"op": "lock", "record": {"since": SINCE}})
+            order = self.order(lock=SINCE)
+            unlock(order)
+            self.ask({"op": "lock", "record": {"since": SINCE}})
+            answer = self.ask({"op": "unlock", "order": order})
+            self.assertEqual(answer["status"], "refused")
+            self.assertIn("already unlocked", answer["note"])
+            self.assertTrue(helper.lock_file(self.cfg).exists())
+            helper.release(self.cfg, "test")
+            (helper.state_dir(self.cfg) / "lockdown.log").unlink()
+
+    def test_a_deeply_nested_lock_file_still_means_locked(self):
+        self.lock.file.write_text("[")
+        with mock.patch.object(alerts.json, "loads", side_effect=RecursionError):     # what Python 3.11 does with "[" * 60000
+            self.assertEqual(self.lock.locked()["reason"], "unreadable lockdown file")
 
     def test_a_helper_that_was_away_gets_the_record_on_a_later_pass(self):
         self.down = True
@@ -121,6 +140,12 @@ class Upgrade(Fixture):
         helper.release(self.cfg, "test")
         self.sync()
         self.assertIsNone(self.lock.held())
+
+    def test_a_deeply_nested_file_still_gets_a_record(self):
+        self.lock.file.write_text("[")
+        with mock.patch.object(update.json, "loads", side_effect=RecursionError):     # what Python 3.11 does with "[" * 60000
+            self.assertEqual(self.sync(), "started")
+        self.assertIn("could not be read", self.lock.held()["reason"])
 
     def test_a_link_or_a_folder_in_its_place_still_locks_and_is_not_followed(self):
         secret = self.d / "secret"
