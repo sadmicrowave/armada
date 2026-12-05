@@ -1,6 +1,6 @@
 # Lockdown integrity on Windows (ARM-1)
 
-Status: design only, nothing built. Linux counterpart: [LOCKDOWN-INTEGRITY.md](LOCKDOWN-INTEGRITY.md). Everything about Windows behaviour below comes from reading the code and from documented Windows behaviour; none of it was checked on a Windows machine (the test VM was not reachable).
+Status: design only, nothing built. Linux counterpart: [LOCKDOWN-INTEGRITY.md](LOCKDOWN-INTEGRITY.md). The mechanism was tried on a Windows 11 test VM with a throwaway harness (section 6). What section 6 does not list comes from reading the code and from documented Windows behaviour and is not verified.
 
 ## 1. The threat
 
@@ -25,11 +25,11 @@ The smallest copy of the Linux design: a root-owned record the worker can read b
 
 **Channel.** A named pipe `\\.\pipe\armada-lock`, one bounded JSON request and one reply per connection, created with:
 
-- an explicit DACL: SYSTEM, Administrators and `armworker` only. This replaces `SO_PEERCRED`: Windows lets no one else open the pipe;
+- an explicit DACL: SYSTEM and Administrators full control, `armworker` the mask `0x12019b` (read and write without "create pipe instance"; not `GRGW`, which lets the account add its own instance of the pipe). This replaces `SO_PEERCRED`: Windows lets no one else open the pipe;
 - remote clients rejected, and "first instance" required at start, so a name already taken is a loud start-up failure;
 - a deadline per connection and more than one instance, so one silent client cannot stall the others.
 
-The worker side is `open(r"\\.\pipe\armada-lock", "r+b", buffering=0)` in place of the Unix socket in `privileged.ask`, with a time limit around it. The server side needs a short `ctypes` wrapper; no new dependency.
+The worker side is `open(r"\\.\pipe\armada-lock", "r+b", buffering=0)` in place of the Unix socket in `privileged.ask`, with a time limit around it. A connect that finds every instance busy fails (`OSError`, errno 22), so the client retries for a few seconds. The server side needs a short `ctypes` wrapper; no new dependency.
 
 The reply is never trusted on its own: after a `lock` or `unlock` the worker looks at the record file, which only the keeper or an administrator can create or remove. A program that imitates the pipe can therefore refuse or mislead a reply, not create or remove a record.
 
@@ -67,7 +67,7 @@ The reply is never trusted on its own: after a `lock` or `unlock` the worker loo
 
 - No systemd and no `SO_PEERCRED`. The pipe's DACL says who may connect; it does not tell one process of `armworker` from another. Locking therefore stays open to any such process (it is the safe direction), and unlocking rests only on the signature.
 - The record is held only once the keeper answers. Until then the guarantee is the same as without it.
-- A program running as `armworker` can interfere with availability (keep the record file open so that removing it fails, or keep the channel busy). A failed removal must be reported as refused and leave the worker locked.
+- A program running as `armworker` can interfere with availability (keep the record file open so that removing it fails, or keep the channel busy). A failed removal must be reported as refused and leave the worker locked. Today `helper.release` lets the `PermissionError` escape, so the keeper slice must catch it.
 - Administrators and SYSTEM can remove the record. That is intended, as root is on Linux.
 - The keeper adds a SYSTEM process that parses input from an untrusted account. Keep it to the two operations, with size limits and no paths taken from the request.
 - The security log chain head (S5) stays separate work.
@@ -77,7 +77,7 @@ The reply is never trusted on its own: after a `lock` or `unlock` the worker loo
 
 **With fakes, on any computer:** the lock, unlock and refusal cases through `lockdown_op` (wrong signature, wrong lockdown, expired, not an unlock order, unreadable record, removal refused); `Lockdown` with a Windows-style `root_file` and a fake `ask`; request size and deadline handling with a fake pipe; the generated PowerShell for the folder, task, administrator unlock, uninstall and the locked-update refusal; the messages naming the right command.
 
-**Only on a real Windows 11 machine, run as `armworker` through a task:**
+**Still to do on a real Windows 11 machine with the built code, run as `armworker` through a task** (section 6 covers parts of 1 to 4 and 6 with a harness):
 
 1. It can read the record and cannot write, delete, rename or re-permission it or its folder.
 2. It can open the pipe with the plain `open` above; another standard account and a remote client cannot.
@@ -87,6 +87,30 @@ The reply is never trusted on its own: after a `lock` or `unlock` the worker loo
 6. A silent client does not block a second lock request.
 7. Update from the current release, a rollback, and uninstall.
 8. The ownership check on a root folder that a standard user created first.
+
+## 6. Results from the test VM (harness, not product code)
+
+Windows 11 build 26300. A temporary standard account and a second one, a temporary SYSTEM task running a test pipe server, and a scratch folder with the access rules of section 2; all removed afterwards. The harness called the real `alerts.Lockdown`, `helper.lockdown_op` and `approvals.check_control` from main, with Python 3.13 (embeddable).
+
+| Check | Result |
+|---|---|
+| Account reads the record | Allowed |
+| Account writes, appends, deletes, renames or replaces the record; creates a file in or renames its folder; writes the log; grants itself access | All denied |
+| Account writes `approvers` or the code | Denied |
+| Account deletes its own lockdown file | Still locked, tampering flagged |
+| Second lock request | Accepted, record unchanged |
+| Unlock with another key, for another lockdown, expired, a cancel order, or junk | All refused |
+| Good order signed on a Mac, verified by `ssh-keygen` running as SYSTEM | Unlocked |
+| Unlock while the account holds the record open | `PermissionError` (WinError 32), stays locked |
+| Second standard account opens the pipe | Denied |
+| Three silent clients connected | Next request answered in 0.06 s |
+| Several connects back to back | Some fail as busy; succeed on retry |
+| Account creates its own pipe instance | Allowed with `GRGW`, denied (error 5) with `0x12019b` |
+| Plain `open()` with the `0x12019b` DACL | Works |
+
+A new account's task does not start until it has "log on as a batch job"; `winlayout.py` already grants this to `armworker`.
+
+Not verified: start at boot after a reboot, a remote client, the real `%ProgramData%\armada` layout and its ownership check, the first-instance failure when the name is taken, a job over Direct end to end, administrator unlock, update, rollback, uninstall, current `status` and `unlock` behaviour on a Windows worker.
 
 ## Open questions
 
