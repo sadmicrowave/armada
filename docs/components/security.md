@@ -65,6 +65,8 @@ names, paths or addresses; those stay in the log. Channels: the log, syslog, and
 
 `arm-admin quarantine` lists and reads withheld results, and `arm-admin unlock` clears the lock after you have looked.
 
+On Linux the root helper keeps a second record of the lockdown that the worker account can read and cannot remove. It goes only with a signed order (`arm-admin unlock`) or as root on the worker (`sudo arm-update --unlock`). Deleting the worker's own file changes nothing and is reported as tampering. This is Linux only for now ([design](../design/LOCKDOWN-INTEGRITY.md)).
+
 Kept output stays on the worker only (folder 0700, files 0600), never in the results repository: a failed command's full output for 30 days, a succeeded command's for 7 days by default (`output.keep_days`; 0 keeps none), capped per job and in total. A succeeded command's output is stored only after the guard cleared it; a withheld result is never kept this way.
 
 ### Accounts and files

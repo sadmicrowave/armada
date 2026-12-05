@@ -1,0 +1,135 @@
+"""A lockdown the worker account cannot clear: the root helper's record, the signed unlock, root's unlock, and the upgrade."""
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import support  # noqa: E402,F401
+from armada import alerts, approvals, guard, helper, update  # noqa: E402
+from test_helper import HelperFixture, WORKER_UID  # noqa: E402
+
+SINCE = "2026-11-17T00:00:00Z"
+
+
+class Fixture(HelperFixture):
+    def setUp(self):
+        super().setUp()
+        self.state = Path(self.cfg.path("state"))
+        self.state.mkdir(parents=True)
+        self.down = False
+        self.lock = alerts.Lockdown(self.state, alerts.Notifier(syslog=False), guard.SecurityLog(self.state / "security.log"),
+                                    root_file=helper.lock_file(self.cfg), ask=self.ask)
+
+    def ask(self, request):
+        if self.down:
+            return {"status": "error", "note": "the root helper could not be reached (test)"}
+        return helper.handle(json.dumps(request), self.cfg, WORKER_UID, now=lambda: self.now, worker_uid=WORKER_UID, log=self.logged.append)
+
+    def order(self, key="key", action="unlock", lock=None, **kw):
+        record = approvals.make_control_record(action, lock=lock or self.lock.locked()["since"], now=self.now, **kw)
+        return approvals.bundle(record, approvals.sign(record, self.d / key, namespace=approvals.CONTROL_NAMESPACE))
+
+    def engage(self):
+        self.lock.engage("breach", "j-1", {"canary_access"})
+
+    def log_kinds(self):
+        return [json.loads(line)["kind"] for line in (self.state / "security.log").read_text().splitlines()]
+
+
+class Held(Fixture):
+    def test_deleting_the_workers_file_leaves_it_locked_and_is_logged_once(self):
+        self.engage()
+        self.lock.file.unlink()
+        self.assertTrue(self.lock.locked()["tampered"])
+        self.lock.remind_if_due()
+        self.lock.remind_if_due()
+        self.assertEqual(self.log_kinds().count("tamper"), 1)
+
+    def test_without_a_signed_order_nothing_is_cleared(self):
+        self.engage()
+        for order in (None, "{}", self.order(key="stranger"), self.order(lock="1999-01-01T00:00:00Z"), self.order(action="cancel", job="j-1")):
+            with self.assertRaises(alerts.LockHeld):
+                self.lock.clear(order=order)
+        self.assertTrue(self.lock.file.exists() and helper.lock_file(self.cfg).exists())
+
+    def test_a_signed_order_clears_both(self):
+        self.engage()
+        self.assertTrue(self.lock.clear(order=self.order()))
+        self.assertIsNone(self.lock.locked())
+        self.assertFalse(helper.lock_file(self.cfg).exists())
+
+    def test_a_helper_that_was_away_gets_the_record_on_a_later_pass(self):
+        self.down = True
+        self.engage()
+        self.assertIn("could not be reached", self.lock.locked()["unsecured"])
+        self.down = False
+        self.lock.remind_if_due()
+        self.assertTrue(helper.lock_file(self.cfg).exists())
+        self.assertNotIn("unsecured", self.lock.locked())
+
+    def test_a_half_finished_unlock_stays_locked_is_not_held_again_and_can_be_retried(self):
+        self.engage()
+        order = self.order()
+        helper.release(self.cfg, "test")                       # the helper removed its record, the worker stopped before removing its own
+        self.lock.remind_if_due()
+        self.assertTrue(self.lock.locked())
+        self.assertFalse(helper.lock_file(self.cfg).exists())
+        self.assertTrue(self.lock.clear(order=order))
+
+    def test_hostile_requests_are_bounded_and_a_repeat_writes_nothing(self):
+        for bad in ({"op": "lock", "record": "x"}, {"op": "lock", "record": {"detail": "a" * 100000}}, {"op": "x"}, {"op": ["lock"]}):
+            self.ask(bad)
+        self.assertLess(helper.lock_file(self.cfg).stat().st_size, 2000)
+        self.assertEqual(len((helper.state_dir(self.cfg) / "lockdown.log").read_text().splitlines()), 1)
+        self.assertEqual(helper.handle('{"op": "lock"}', self.cfg, WORKER_UID + 1, worker_uid=WORKER_UID)["status"], "refused")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can enter any folder")
+    def test_a_folder_from_an_earlier_release_the_worker_cannot_enter_holds_no_record(self):
+        folder = helper.state_dir(self.cfg)
+        folder.mkdir()
+        os.chmod(folder, 0)
+        self.addCleanup(os.chmod, folder, 0o700)
+        self.assertIsNone(self.lock.locked())
+
+
+class RootUnlock(Fixture):
+    def test_root_removes_the_record_and_then_the_worker_clears_its_own_file(self):
+        self.engage()
+        ran = []
+
+        def run(argv):
+            ran.append((argv[:3], argv[-1], helper.lock_file(self.cfg).exists()))
+            self.lock.clear()
+            return type("R", (), {"returncode": 0})()
+        self.assertEqual(update.root_unlock(self.cfg, run=run), 0)
+        self.assertEqual(ran, [(["runuser", "-u", self.cfg.server.worker_user], "unlock", False)])
+        self.assertIsNone(self.lock.locked())
+
+
+class Upgrade(Fixture):
+    def sync(self):
+        return update.sync_helper_socket(self.cfg, systemctl=lambda *a: None)
+
+    def test_an_existing_lockdown_is_carried_over_once(self):
+        self.lock.file.write_text(json.dumps({"kind": "breach", "since": SINCE}))
+        self.assertEqual(self.sync(), "started")
+        self.assertEqual(self.lock.held()["since"], SINCE)
+        self.assertEqual(os.stat(helper.state_dir(self.cfg)).st_mode & 0o777, 0o711)
+        helper.release(self.cfg, "test")
+        self.sync()
+        self.assertIsNone(self.lock.held())
+
+    def test_a_link_or_a_folder_in_its_place_still_locks_and_is_not_followed(self):
+        secret = self.d / "secret"
+        secret.write_text('{"detail": "not yours"}')
+        self.lock.file.symlink_to(secret)
+        self.sync()
+        self.assertNotIn("detail", self.lock.held())
+        self.assertIn("could not be read", self.lock.held()["reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()

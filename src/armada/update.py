@@ -15,6 +15,7 @@ Safety rules kept here:
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -315,25 +316,56 @@ def registry_sync(cfg, *, run=None, install_packages=None, now=time.time, out=No
 
 
 def sync_helper_socket(cfg, *, systemctl=None, prefix="/"):
-    """Run the root helper's socket only while the installed registry has a root-level action: no action, no root service listening. Returns what it did."""
+    """Run the root helper's socket on every worker: it holds the lockdown record, and runs approved root-level actions. Returns what it did."""
     systemctl = systemctl or real_systemctl
-    try:
-        from . import registry
-        wanted = bool((registry.parse(_dest(prefix, cfg.path("registry")).read_text()) or {}).get("actions"))
-    except Exception:
-        wanted = False
     unit = cfg.unit("helper.socket")
-    if wanted:                                           # the helper's unit makes this folder writable; systemd refuses to start it at all when the folder is missing
-        try:
-            folder = _dest(prefix, cfg.path("helper_state"))
-            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        except OSError:
-            return "could not create the helper's state folder"
+    try:                                                 # the helper's unit makes this folder writable; systemd refuses to start it at all when the folder is missing
+        folder = _dest(prefix, cfg.path("helper_state"))
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chmod(folder, 0o711)
+        carry_over_lockdown(cfg, folder, prefix=prefix)
+    except OSError as e:
+        return f"could not prepare the helper's state folder ({e.strerror or type(e).__name__})"
     try:
-        systemctl("enable", "--now", unit) if wanted else systemctl("disable", "--now", unit)
+        systemctl("enable", "--now", unit)
     except (subprocess.CalledProcessError, OSError):
-        return "could not " + ("start" if wanted else "stop") + f" {unit}"
-    return "started" if wanted else "off"
+        return f"could not start {unit}"
+    return "started"
+
+
+def carry_over_lockdown(cfg, folder, *, prefix="/"):
+    """Once, on a worker from an earlier release: a lockdown it already has gets its root-owned record. The file is the worker's, so it is not followed
+    if it is a link, and only a little of it is read; one that cannot be read still locks."""
+    from . import helper
+    done = folder / "lock-migrated"
+    if done.exists():
+        return
+    try:
+        fd = os.open(_dest(prefix, cfg.path("state")) / "lockdown", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        done.touch()
+        return
+    except OSError:
+        fd = None
+    record = None
+    if fd is not None:
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                record = json.loads(os.read(fd, 65536).decode())
+        except (OSError, ValueError):
+            pass
+        finally:
+            os.close(fd)
+    helper.hold(cfg, record if isinstance(record, dict) else {"reason": "the lockdown file from before the upgrade could not be read"}, folder)
+    done.touch()
+
+
+def root_unlock(cfg, run=subprocess.run):
+    """`sudo arm-update --unlock`: root on this machine removes the root record, then the worker clears its own file and publishes that."""
+    from . import helper
+    from .setup import tripwire
+    helper.release(cfg, "root on this machine")
+    return run(tripwire.worker_cli(cfg, "unlock")).returncode
 
 
 def real_run(argv):
@@ -431,10 +463,10 @@ def real_sysctl(*args):
 
 
 def main(argv=None):
-    """python3 -m armada.update --verified | --rev <commit> | --local <release checkout> <commit> | --registry-sync | --remove-packages [--yes] | --audit | --tripwire-test      (run as root)"""
+    """python3 -m armada.update --verified | --rev <commit> | --local <release checkout> <commit> | --registry-sync | --remove-packages [--yes] | --audit | --tripwire-test | --unlock      (run as root)"""
     from . import config, sandboxtest
     argv = list(sys.argv[1:] if argv is None else argv)
-    usage = "usage: python3 -m armada.update --verified | --rev <commit> | --local <release checkout> <commit> | --registry-sync | --remove-packages [--yes] | --audit | --tripwire-test"
+    usage = "usage: python3 -m armada.update --verified | --rev <commit> | --local <release checkout> <commit> | --registry-sync | --remove-packages [--yes] | --audit | --tripwire-test | --unlock"
     try:
         cfg = config.load()
         skip_sandbox = "--no-sandbox-test" in argv                  # for a test machine whose systemd cannot enforce a sandbox (a container): never on a real worker
@@ -450,6 +482,8 @@ def main(argv=None):
             ok, why = tripwire.run(Host(), cfg, confirm=lambda p: input(_ui.confirm_prompt(p)).strip().lower() == "y")
             _ui.say("The tripwire works" if ok else "The tripwire test did not pass", why if ok else _ui.cards.Why(why), tag="OK" if ok else "FAILED", color=_ui.GREEN if ok else _ui.RED, stream=sys.stdout if ok else sys.stderr)
             return 0 if ok else 1
+        if argv == ["--unlock"]:
+            return root_unlock(cfg)
         if argv[:1] == ["--remove-packages"] and argv[1:] in ([], ["--yes"]):    # a dry run unless --yes: apt packages armada installed for classes that no longer exist
             from . import packages, registry
             tools, state = Path(cfg.path("tools")), Path(cfg.path("state"))
@@ -457,6 +491,9 @@ def main(argv=None):
             return pk.remove_retired_packages(registry.parse(Path(cfg.path("registry")).read_text()), confirm=len(argv) == 2, out=lambda m: _ui.say("Packages", m, tag="INFO", color=_ui.PRIMARY, stream=sys.stdout))
         if argv == ["--registry-sync"]:
             status, ok = registry_sync(cfg, install_packages=real_install_packages(cfg))
+            helper = sync_helper_socket(cfg)                          # an upgrade runs the OLD update tool, so this is what starts the socket after one
+            if helper != "started":
+                status, ok = f"{status}; {helper}", False
             try:
                 _write_atomic(Path(cfg.paths.config) / REGISTRY_SYNC_STATUS, json.dumps({"ts": int(time.time()), "ok": ok, "status": status}), 0o644)
             except OSError:
@@ -477,7 +514,7 @@ def main(argv=None):
             if result != "unchanged":
                 report.updated.append(f"{cfg.path('registry')} ({result})")
             helper = sync_helper_socket(cfg)
-            if helper != "off":
+            if helper != "started":                               # it runs on every worker, so only a failure to start is news
                 report.updated.append(f"{cfg.unit('helper.socket')} ({helper})")
     except (InstallError, render.RenderError, ConfigError) as e:
         _ui.say("The install was refused", str(e), tag="REFUSED", color=_ui.RED)

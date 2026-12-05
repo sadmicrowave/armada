@@ -32,7 +32,7 @@ job (class kind: privileged)  ->  worker  ->  unix socket  ->  armada.helper (ro
   in your registry (`arm-admin action-hash <path>` prints the value). Without the pin it does not install.
 - **Registry install** (`arm-update`, `registry-sync`): the root-owned registry is only written if every action's program passes `actions.check_executable` (a regular file
   owned by root and writable by nobody else, in folders that are the same, with the pinned SHA-256), and the policy's refused programs apply to actions too. The helper's socket
-  (`<name>-helper.socket`) runs only while the installed registry has an action.
+  (`<name>-helper.socket`) runs on every Linux worker: it also holds the [lockdown record](../design/LOCKDOWN-INTEGRITY.md).
 
 ### What the helper checks, every time
 

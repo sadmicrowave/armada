@@ -112,8 +112,14 @@ class JobTests(AdminBase):
             self.assertEqual(code, 2)
         self.assertEqual(self.ssh.calls, [])
 
+    def test_unlock_on_a_worker_from_before_the_root_command_uses_its_own(self):
+        real = self.ssh.interactive
+        self.ssh.interactive = lambda command: real(command) or (2 if command.startswith("sudo") else 0)
+        self.assertEqual(self.admin("unlock")[0], 0)
+        self.assertEqual(self.ssh.calls, ["sudo arm-update --unlock", "arm-worker unlock"])
+
     def test_passthrough_commands_call_the_workers_own_commands(self):
-        for args, expect in ((["status", "--hours", "48"], "arm-worker status --hours 48"), (["unlock"], "arm-worker unlock"), (["quarantine"], "arm-worker quarantine"),
+        for args, expect in ((["status", "--hours", "48"], "arm-worker status --hours 48"), (["unlock"], "sudo arm-update --unlock"), (["quarantine"], "arm-worker quarantine"),
                              (["quarantine", "job-x"], "arm-worker quarantine job-x"), (["output", "job-x"], "arm-worker output job-x"), (["cancel", "job-x"], "arm-worker cancel job-x"),
                              (["kill", "job-x", "--hard"], "arm-worker kill job-x --hard")):
             self.ssh.calls.clear()

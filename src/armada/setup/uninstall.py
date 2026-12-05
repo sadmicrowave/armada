@@ -54,7 +54,7 @@ class Uninstall:
                 extra.append(hardening.Action("remove", path=p))
         if extra:
             out.append(("Remove the sudoers rule, system settings, audit rule and commands", extra))
-        folders = [c.paths.code, c.paths.config, c.path("run_dir"), c.path("watch_state"), c.path("source_clone")] + ([] if self.keep_data else [c.paths.state_root])
+        folders = [c.paths.code, c.paths.config, c.path("run_dir"), c.path("watch_state"), c.path("source_clone")] + ([] if self.keep_data else [c.paths.state_root, c.path("helper_state")])
         gone = [hardening.Action("run", argv=["rm", "-rf", p]) for p in folders if self.exists(p)]
         if gone:
             out.append(("Remove the code, configuration" + ("" if self.keep_data else " and state") + " folders", gone))

@@ -37,6 +37,9 @@ def run(host, cfg, say=None):
         has_actions = bool((yaml.safe_load(host.read(cfg.path("registry")) or "") or {}).get("actions"))
     except Exception:
         has_actions = False
+    ping = host.run(["python3", "-c", PING, cfg.path("helper_socket")])          # every worker: the helper holds the lockdown record
+    answered = ping.ok and '"refused"' in (ping.out or "")
+    rows.append(("the root-level helper answers", answered, "ok" if answered else "it did not start: " + ((ping.out or "").strip()[-160:] or "no answer") + f"  (see: journalctl -u {cfg.identity.name}-helper@*)"))
     if has_actions:                                      # root-level actions are only as safe as the sandbox they run in
         from .. import helper
 
@@ -44,9 +47,6 @@ def run(host, cfg, say=None):
             r = host.run(cmd)
             return type("R", (), {"stdout": r.out, "returncode": 0 if r.ok else 1})()
         enforced = helper.sandbox_enforced(probe)
-        ping = host.run(["python3", "-c", PING, cfg.path("helper_socket")])
-        answered = ping.ok and '"refused"' in (ping.out or "")
-        rows.append(("the root-level helper answers", answered, "ok" if answered else "it did not start: " + ((ping.out or "").strip()[-160:] or "no answer") + f"  (see: journalctl -u {cfg.identity.name}-helper@*)"))
         rows.append(("the sandbox for root-level actions is enforced", enforced,
                      "ok" if enforced else "this machine's systemd ignores the sandbox settings (a container does), so the helper refuses every root-level action here"))
     for mid, title, check in hardening.audit(host, cfg, ids=audited_modules(host, cfg)):

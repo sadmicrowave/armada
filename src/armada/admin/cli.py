@@ -1145,7 +1145,10 @@ def cmd_tripwire_test(ctx, a):
 
 def cmd_unlock(ctx, a):
     if not use_signed(ctx, a):
-        return ctx.remote("unlock")
+        if _is_windows(ctx):
+            return ctx.remote("unlock")
+        rc = ctx.ssh.interactive(f"sudo {render.UPDATE_CMD} --unlock")
+        return ctx.remote("unlock") if rc == 2 else rc                # 2: a worker from before this command
     banner = ctx.repos.pull_results()
     if not banner:
         emit("Not locked", f"{ctx.name} reports no lockdown.", tag="OK", color=GREEN)

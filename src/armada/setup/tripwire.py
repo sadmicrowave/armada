@@ -8,6 +8,7 @@ lock the worker for a minute and really sends the security alert.
 import json
 import shlex
 import time
+from .. import helper
 from .report import sink as _sink
 
 
@@ -60,6 +61,7 @@ def run(host, cfg, *, say=None, confirm=None, wait_s=150, step_s=5, sleep=time.s
         return True, "reading a decoy file locked the worker down"
     finally:
         if caused and host.exists(state):
+            helper.release(cfg, "tripwire-test")                      # this runs as root on the worker
             r = host.run(worker_cli(cfg, "unlock"))
             if not r.ok or host.exists(state):
                 say(f"  WARNING: it could not be unlocked here ({r.out.strip()[-120:]}). Unlock it yourself: arm-admin unlock")

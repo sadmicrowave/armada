@@ -114,7 +114,9 @@ class Context:
         url = (secrets.get("ARM_ALERT_URL") or secrets.get("CW_ALERT_URL") or cfg.alerts.url) if cfg.alerts.kind != "none" else ""
         notifier = alerts.Notifier(url=url or "", token=secrets.get("ARM_ALERT_TOKEN") or secrets.get("CW_ALERT_TOKEN", ""), log=_log, product=name)
         seclog = guard.SecurityLog(state / "security.log")
-        lock = alerts.Lockdown(state, notifier, seclog, product=name, remind_at=cfg.alerts.remind_hours, repeat_h=cfg.alerts.remind_repeat_h)
+        lock = alerts.Lockdown(state, notifier, seclog, product=name, remind_at=cfg.alerts.remind_hours, repeat_h=cfg.alerts.remind_repeat_h,
+                              **({} if plat.name() == "windows" else {"root_file": Path(cfg.path("helper_state")) / "lockdown",
+                                                                       "ask": lambda request: privileged.ask(cfg.path("helper_socket"), request)}))
         keeper = results.OutputKeeper(state, ok_days=int(cfg.output.keep_days), ok_job_kb=int(cfg.output.max_job_kb), ok_total_mb=int(cfg.output.max_total_mb))
         sensors = runner.default_sensors()
         pk = packages.Packages(cfg.path("tools"), state / "profile-env", product=name, manifest_path=state / "apt-manifest.json",
@@ -324,14 +326,22 @@ def cmd_quarantine(ctx, jid=None):
         emit("Not locked", tag="OK", color=GREEN)
     if files:
         _ui.table("Withheld results", ["job"], [[f.stem] for f in files], tag="WITHHELD", color=_ui.RED, stream=sys.stdout, notes=("They never left this machine.",),
-                  run=["arm-worker quarantine <job>", "arm-worker unlock"], run_label="Read one, then unlock when you are satisfied")
+                  run=["arm-worker quarantine <job>", unlock_command(ctx.w.lock)], run_label="Read one, then unlock when you are satisfied")
     else:
         emit("Nothing in quarantine", tag="OK", color=GREEN)
     return 0
 
 
+def unlock_command(lock):
+    return "sudo arm-update --unlock" if lock.held() is not None else "arm-worker unlock"
+
+
 def cmd_unlock(ctx):
-    cleared = ctx.w.lock.clear()
+    try:
+        cleared = ctx.w.lock.clear()
+    except alerts.LockHeld:
+        emit("Still locked", "The worker account cannot clear this lockdown.", tag="LOCKED", color=RED, run_label="Unlock it", run=["sudo arm-update --unlock"])
+        return 1
     if not cleared:
         emit("Not locked", "There is nothing to unlock.", tag="OK", color=GREEN)
         return 0
@@ -609,6 +619,10 @@ def cmd_status(ctx, hours=12):
     state = w.lock.locked()
     if state:
         line(False, "Security", "LOCKED", f"{ctx.product} runs nothing until you review and unlock it")
+        if state.get("tampered"):
+            line(False, "Tampering", "FOUND", "the worker's lockdown file was removed without an unlock; look at what runs as the worker account")
+        if state.get("unsecured"):
+            line(False, "Lock record", "NOT HELD", f"the root helper has not taken it yet: {state['unsecured']}")
     else:
         line(True, "Security", "NOT LOCKED", "the output guard has not tripped; jobs are being accepted")
     if problems:                                                     # a card that says ATTENTION says which rows
@@ -617,7 +631,7 @@ def cmd_status(ctx, hours=12):
             run=approve_cmd, run_label="Approve the first waiting job")
     if state:
         emit("SECURITY LOCKDOWN", ("What happened", state.get("kind")), ("Job", state.get("job")), tag="LOCKED", color=RED,
-             run_label="Look at it, then unlock", run=["arm-worker quarantine", "arm-worker unlock"])
+             run_label="Look at it, then unlock", run=["arm-worker quarantine", unlock_command(w.lock)])
     return 0
 
 

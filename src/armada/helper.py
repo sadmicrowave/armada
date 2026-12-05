@@ -11,6 +11,9 @@ The worker asks over a unix socket that only root and the worker account can ope
   * it runs in its own systemd unit with a read-only system, a private /tmp, no home folders, no network unless the action declared it, only the paths it
     declared writable, a memory cap and a time limit.
 
+It also holds the root-owned copy of a lockdown (see armada.alerts): the worker may always ask to set it, and only a signed unlock order (or root on this
+machine) removes it, so a taken-over worker account cannot clear its own lockdown.
+
 So a job that has been taken over still cannot reach root: it has no signature of the administrator's. Output is returned to the worker, which passes it
 through the same output guard as any job.
 """
@@ -27,6 +30,7 @@ import time
 from pathlib import Path
 
 from . import actions, approvals, jobs, registry
+from .util import iso, parse_iso
 
 MAX_REQUEST = 262144
 MAX_OUTPUT = 20000
@@ -54,6 +58,83 @@ def state_dir(cfg):
     return Path(f"{cfg.paths.state_root}-helper")
 
 
+def lock_file(cfg):
+    return state_dir(cfg) / "lockdown"
+
+
+def _note(folder, event):
+    """The root-owned record of locks and unlocks; the worker cannot truncate it."""
+    with open(os.open(folder / "lockdown.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as f:
+        f.write(json.dumps({"ts": iso(), **event}, sort_keys=True) + "\n")
+
+
+def _clean(record):
+    """Only the known fields, bounded: the record comes from the worker (or from its file) and is not believed."""
+    record = record if isinstance(record, dict) else {}
+    out = {k: str(record[k])[:300] for k in ("kind", "job", "class", "detail", "reason") if record.get(k) is not None}
+    rules = record.get("rules")
+    out["rules"] = [str(r)[:80] for r in rules[:20]] if isinstance(rules, list) else []
+    since = record.get("since")
+    out["since"] = since if isinstance(since, str) and len(since) <= 40 and parse_iso(since) else iso()
+    return out
+
+
+def hold(cfg, record, folder=None):
+    """Write the root-owned lockdown record. False when there already is one: the first stays, and a repeat writes nothing (so it cannot fill the disk)."""
+    folder = folder or state_dir(cfg)
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o711)                                  # the worker may open the record by name, not list the folder
+    doc = _clean(record)
+    tmp = folder / f".lockdown.{os.getpid()}"
+    tmp.write_text(json.dumps(doc))
+    os.chmod(tmp, 0o644)
+    try:
+        os.link(tmp, folder / "lockdown")                         # whole or not at all, and never over an existing record
+    except FileExistsError:
+        return False
+    finally:
+        tmp.unlink()
+    _note(folder, {"event": "lock", **doc})
+    return True
+
+
+def release(cfg, by):
+    """Remove the root-owned record. The caller has already established the right to (a signed order, or being root). False when there was none."""
+    try:
+        lock_file(cfg).unlink()
+    except FileNotFoundError:
+        return False
+    _note(state_dir(cfg), {"event": "unlock", "by": by})
+    return True
+
+
+def lockdown_op(req, cfg, now, log):
+    if req["op"] == "lock":                                  # locking is always safe, so it needs no approval
+        hold(cfg, req.get("record"))
+        return reply("ok", "")
+    if req["op"] != "unlock":
+        return reply("refused", "unknown operation")
+    ok, why, rec = approvals.check_control(str(req.get("order")), cfg.path("approvers"), now=now)
+    if ok and rec["action"] != "unlock":
+        ok, why = False, "the order is not an unlock order"
+    if ok:
+        try:
+            since = json.loads(lock_file(cfg).read_text()).get("since")
+        except FileNotFoundError:
+            return reply("ok", "there was no lockdown to remove")
+        except (ValueError, AttributeError):
+            ok, why = False, "the lockdown record cannot be read; run on the worker: sudo arm-update --unlock"
+        else:
+            if rec.get("lock") != since:
+                ok, why = False, "it was signed for another lockdown, not the current one"
+    if not ok:
+        log(f"refused to unlock: {why}")
+        return reply("refused", why)
+    release(cfg, "signed order")
+    log("unlocked by a signed order")
+    return reply("ok", "")
+
+
 def handle(request_text, cfg, peer_uid, *, run=subprocess.run, now=time.time, check_exe=actions.check_executable, worker_uid=None, log=lambda m: None, sandbox_check=None):
     """Decide whether to run, run it, and return a dict {status, exit_code, output, note}. Never raises."""
     try:
@@ -62,6 +143,8 @@ def handle(request_text, cfg, peer_uid, *, run=subprocess.run, now=time.time, ch
             return reply("refused", "only the worker account may ask")
         try:
             req = json.loads(request_text)
+            if isinstance(req, dict) and "op" in req:
+                return lockdown_op(req, cfg, now(), log)
             job_bytes = base64.b64decode(req["job_b64"], validate=True)
             approval = req["approval"]
             job = json.loads(job_bytes)

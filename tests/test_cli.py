@@ -214,6 +214,20 @@ class Security(CliBase):
         self.assertFalse(json.loads(self.result_file("security.json"))["locked"])
         self.assertIn("Not locked", self.run_cli("unlock")[1])
 
+    def test_a_lockdown_the_root_helper_holds_names_the_root_command_and_a_deleted_file_shows_as_tampering(self):
+        self.leak()
+        held = self.state / "root-record"
+        held.write_text(self.lockdown.file.read_text())
+        self.lockdown.root_file = held
+        code, out = self.run_cli("unlock")
+        self.assertEqual(code, 1)
+        self.assertIn("sudo arm-update --unlock", out)
+        self.assertTrue(held.exists() and self.lockdown.file.exists())
+        self.lockdown.file.unlink()
+        self.assertIn("sudo arm-update --unlock", self.run_cli("quarantine")[1])
+        out = self.run_cli("status")[1]
+        self.assertIn("Tampering", out)
+
     def result_file(self, name):
         import subprocess
         return subprocess.run(["git", "-C", str(self.tmp / "results.git"), "show", f"main:{name}"], capture_output=True, text=True).stdout

@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import intake, received as received_mod, approvals, filecache, guard, jobs, profiling, publishdiag, registry, results, snapshot, workerstate
+from . import intake, received as received_mod, approvals, alerts, filecache, guard, jobs, profiling, publishdiag, registry, results, snapshot, workerstate
 from .gitio import FileLock
 from . import refusals
 from .jobs import Reject
@@ -310,10 +310,10 @@ class Worker:
                 self.log(f"an order ({key}) was found but not accepted: {why}")
                 continue
             acted += 1
-            self._carry_out(rec)
+            self._carry_out(rec, raw.decode("utf-8", "replace"))
         return acted
 
-    def _carry_out(self, rec):
+    def _carry_out(self, rec, order=None):
         action = rec["action"]
         if action == "cancel":
             ok, why = self.cancel(rec["job"])
@@ -328,7 +328,11 @@ class Worker:
             elif rec.get("lock") != st.get("since"):
                 self.log("signed order: unlock refused: it was signed for an earlier lockdown, not the current one")
             else:
-                self.lock.clear()
+                try:
+                    self.lock.clear(order=order)
+                except alerts.LockHeld as e:
+                    self.log(f"signed order: unlock refused: {e}")
+                    return
                 self.publish_security()
                 self.log("signed order: unlocked")
 

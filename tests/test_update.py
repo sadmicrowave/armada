@@ -695,7 +695,7 @@ class RootLevelActions(RegistryInstallFixture):
         with self.assertRaises(update.InstallError):
             self.go(check_exe=lambda p, s: (True, ""))
 
-    def test_the_socket_runs_only_while_there_is_an_action(self):
+    def test_the_socket_runs_with_or_without_a_root_level_action(self):
         calls = []
         self.go(check_exe=lambda p, s: (True, ""))
         update.sync_helper_socket(self.cfg, systemctl=lambda *a: calls.append(a), prefix=self.prefix)
@@ -704,7 +704,7 @@ class RootLevelActions(RegistryInstallFixture):
         self.go()
         calls.clear()
         update.sync_helper_socket(self.cfg, systemctl=lambda *a: calls.append(a), prefix=self.prefix)
-        self.assertEqual(calls, [("disable", "--now", "homect-helper.socket")])
+        self.assertEqual(calls, [("enable", "--now", "homect-helper.socket")])
 
     def test_the_helpers_state_folder_exists_before_its_socket_starts(self):
         """The unit makes {state_root}-helper writable; when it is missing systemd will not start the service, and the worker sees `Connection reset by peer`."""
@@ -715,7 +715,7 @@ class RootLevelActions(RegistryInstallFixture):
         seen = []
         update.sync_helper_socket(self.cfg, systemctl=lambda *a: seen.append(folder.is_dir()), prefix=self.prefix)
         self.assertEqual(seen, [True])                                               # it was there when the socket was enabled
-        self.assertEqual(oct(os.stat(folder).st_mode & 0o777), "0o700")
+        self.assertEqual(oct(os.stat(folder).st_mode & 0o777), "0o711")
 
 
 for _name in [n for n in dir(RegistryInstall) if n.startswith("test_") and n not in RootLevelActions.__dict__]:
