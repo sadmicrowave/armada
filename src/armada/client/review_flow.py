@@ -441,9 +441,11 @@ class LiveFleet:
         a = ap.parse_args(args[:i])
         a.argv, a.raw = args[i + 1:], args
         a.wait = False
-        before = os.getcwd()
+        before = None
         try:
             if folder:
+                from . import here
+                before = str(here.cwd())             # a ClientError from here is this item's failure, like any other
                 os.chdir(folder)                     # the recipe is saved relative to where the command was typed: from the folder, so the class keeps it
             cli.cmd_profile(wctx, a)
         except ClientError as e:
@@ -451,7 +453,8 @@ class LiveFleet:
         except OSError as e:
             raise Failed(card_safe(str(e))) from e
         finally:
-            os.chdir(before)
+            if before:
+                os.chdir(before)
         if not wctx.commands.get(jid):               # cmd_profile returns quietly when the command is already registered or excluded there: nothing was sent
             raise Failed("nothing was sent: the worker already answers for this command")
         return jid

@@ -218,6 +218,8 @@ define("files.dir.empty", "policy", "A job that runs on no files answers a quest
 define("files.dir.missing", "error", "A folder that is not there is said to be missing, not reported as an empty selection, so a recipe used from another folder points at the real cause.",
        "That folder does not exist here", "The folder is not below the one you are in, or it was moved or deleted.", who="client",
        steps=["Run the command from the folder the class was profiled in.", "Or name the folder yourself: `arm-run submit <class> --dir <folder>`."])
+define("files.dir.unreadable", "error", "A folder that cannot be listed is said to be unreadable, not reported as an empty selection.",
+       "That folder cannot be read", "{reason}", who="client", steps=["Run `ls -ld` on the folder to see its permissions, then run the same command again.", "Or name another folder with `--dir`."])
 define("pack.recipe.file_missing", "error", "A saved recipe may name single files; one that is gone is reported by name instead of stopping with a stack trace.",
        "A file this class was profiled with is missing", "{reason}", who="client", steps=["Run the command from the folder the class was profiled in.", "Or send the files yourself: `arm-run submit <class> --dir <folder>`."])
 define("files.incomplete", "policy", "A test or any job run on part of the files answers a question about something else, so the person decides whether to go on without the files that could not be sent.",
@@ -261,6 +263,9 @@ define("class.proposal.waiting", "policy", "One proposal per class at a time, so
        who="client")
 define("patch.refused", "security", "A patch from a worker is applied only after it passes the checks on the paths it touches, so a worker cannot write outside the folder it was sent.", "This patch will not be applied", "{reasons}",
        who="client")
+define("folder.unreadable", "error", "A .armada.toml decides where a job goes, so a folder where one cannot be looked for is refused: carrying on could send the job to the wrong worker.",
+       "The folder you are in cannot be read", "{reason}", who="client",
+       steps=["Move to a folder you can read (`cd`), then run the command again.", "Or, to send a job anyway, name the worker with `--worker`."])
 define("pin.file.unreadable", "format", "A folder's .armada.toml is read as TOML, so a broken file is named and not guessed at.", "A .armada.toml file cannot be read", "{reason}", who="client",
        steps=["Open it and fix the line named above, or run arm-run use --clear to start again."])
 define("pin.file.bad_value", "format", "A pin names workers, so every value in the file must be a worker name.", "A .armada.toml file has a value that is not a worker name",

@@ -19,7 +19,7 @@ from pathlib import Path
 from .. import guard, refusals
 from .. import jobs
 from ..jobs import file_name_problem
-from . import refuse
+from . import here, refuse
 from .repo import ClientError
 from ..words import plural
 
@@ -251,7 +251,17 @@ def collect_dir(d, limits, include=None, left=None, hold_secret_text=False, excl
     folders, build output and dependency folders are left out unless an include names them. `include` (glob patterns like 'src/**/*.js') keeps only what the command needs. A file whose name usually holds a secret is held back
     unless an include names it exactly. With `hold_secret_text` (the GitHub transport: the job leaves the person's network) a file whose text looks like a secret is held the same way; otherwise it is sent with a warning. Every file that is left out, held back or cannot be sent is recorded in `left` (a LeftOut), never dropped silently.
     `windows`: the worker that will write the files is a Windows one (see worker_is_windows), so its name rules apply here, and the person sees the refusal now, not as a refused job later."""
-    base = Path(d).expanduser().resolve()
+    base = Path(d).expanduser()
+    if not base.is_absolute():
+        here.cwd()                                                            # a relative name means nothing from a folder that is gone or closed
+    base = base.resolve()
+    try:
+        os.stat(os.path.join(base, "."))
+        os.listdir(base)
+    except (FileNotFoundError, NotADirectoryError):
+        pass                                                                  # check_not_empty says it is not there
+    except OSError as e:
+        raise refuse.error("files.dir.unreadable", ("Folder", str(d)), reason=str(e))
     left = left if left is not None else LeftOut()
     found = git_candidates(base)
     left.source = "this project's own ignore rules" if found is not None else ""

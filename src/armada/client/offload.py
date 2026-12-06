@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .. import registry
 from ..jobs import PROFILE_DENY
-from . import refuse
+from . import here, refuse
 from .repo import ClientError
 
 CLASS_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
@@ -390,7 +390,7 @@ def use_recipe(recipe, dir_arg, file_args, include, cwd, exclude=None):
     problem = registry.pack_problem(recipe)
     if problem:
         raise refuse.error("pack.recipe.unsafe", reason=problem)
-    cwd = Path(cwd)
+    cwd = Path(cwd or here.cwd())                                    # asked only now: typed options need no current folder
     return (str(cwd / recipe["dir"]) if "dir" in recipe else None), [str(cwd / f) for f in recipe.get("files", [])] or None, recipe.get("include"), recipe.get("exclude"), True
 
 
