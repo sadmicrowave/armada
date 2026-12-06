@@ -41,7 +41,7 @@ and physical access.
 | Resource limits | `runner.py`, `worker.py` | timeout, memory, disk, file size, capacity, load, temperature |
 | Output shaping | `results.py` | only declared fields; failures reduced to error lines |
 | Output guard | `guard.py` | rules below; a hit withholds, logs, alerts and locks |
-| Decoy credentials | `guard.py`, `canarywatch.py` | planted files and tokens; auditd watches reads; their text in any output is a breach |
+| Decoy credentials | `guard.py`, `canarywatch.py` | planted files and tokens; auditd watches reads; their text in any output is a breach. The watcher derives its watch list as root, from the installed config, and keeps the audit rules file to exactly those rules; a missing or linked decoy shows as not monitoring |
 | Hash-chained security log | `guard.py` | each entry includes the hash of the previous one; the chain can be verified |
 | Lockdown | `alerts.py` | no job is processed while locked; reminders until cleared |
 | Pinned packages | `packages.py`, `pkgspec.py` | exact versions, install scripts off, throwaway tools folder |

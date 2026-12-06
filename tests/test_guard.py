@@ -71,7 +71,7 @@ class Canaries(unittest.TestCase):
         tokens = guard.canary_tokens(state)
         self.assertEqual(len(tokens), 3)
         self.assertTrue(creds.read_text().find(tokens[0]) >= 0 and gitcreds.read_text().startswith("https://myinstall:"))
-        self.assertEqual(guard.canary_files(state), [str(creds), str(gitcreds)])
+        self.assertEqual(guard.decoy_files(home), [str(creds), str(gitcreds)])
         self.assertFalse(guard.plant_canaries(state, home))                     # already there: untouched
         self.assertEqual(guard.canary_tokens(state), tokens)
 
@@ -81,11 +81,11 @@ class Canaries(unittest.TestCase):
         leak = f"cat said: {guard.canary_tokens(state)[1]}"
         self.assertIn("canary", guard.scan(leak, hostname="zz", canary_tokens=guard.canary_tokens(state)))
 
-    def test_missing_or_broken_state_gives_empty_lists(self):
+    def test_missing_or_broken_state_gives_no_tokens(self):
         d = Path(tempfile.mkdtemp())
-        self.assertEqual((guard.canary_tokens(d), guard.canary_files(d)), ([], []))
+        self.assertEqual(guard.canary_tokens(d), [])
         (d / "canary.json").write_text("not json")
-        self.assertEqual((guard.canary_tokens(d), guard.canary_files(d)), ([], []))
+        self.assertEqual(guard.canary_tokens(d), [])
 
 
 class Log(unittest.TestCase):

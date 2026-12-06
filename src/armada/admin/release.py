@@ -12,7 +12,7 @@ from ..client.repo import ClientError
 
 HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
 # Files that run as root or define the sandbox: always listed first in a diff, with a warning, because a change here is the dangerous kind.
-ROOT_RUN = ("src/armada/update.py", "src/armada/render.py", "src/armada/sandboxtest.py", "src/armada/firewall.py", "src/armada/canarywatch.py", "templates/", "hardening/")
+ROOT_RUN = ("src/armada/update.py", "src/armada/render.py", "src/armada/sandboxtest.py", "src/armada/firewall.py", "src/armada/canarywatch.py", "src/armada/guard.py", "templates/", "hardening/")
 SELFTEST_CLASS = "sys-status"
 
 

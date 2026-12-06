@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -52,10 +54,11 @@ class Parse(unittest.TestCase):
 class Watch(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        self.state = self.tmp / "state"
+        self.home, self.state = self.tmp / "home", self.tmp / "state"
         self.state.mkdir()
-        self.decoys = [str(self.tmp / "decoy1"), str(self.tmp / "decoy2")]
-        (self.state / "canary.json").write_text(json.dumps({"tokens": ["x"], "files": self.decoys}))
+        self.home.mkdir()
+        guard.plant_canaries(self.state, self.home)
+        self.decoys = guard.decoy_files(self.home)
         self.calls, self.rules_loaded, self.ausearch = [], [False], done(1)
         self.clock = [1000.0]
 
@@ -74,11 +77,14 @@ class Watch(unittest.TestCase):
         return done(0)
 
     def watch(self, **kw):
-        return canarywatch.CanaryWatch(self.state, self.tmp / "run" / "status.json", self.tmp / "watch", self.tmp / "audit.rules", "armworker",
+        return canarywatch.CanaryWatch(self.home, self.tmp / "run" / "status.json", self.tmp / "watch", self.tmp / "audit.rules", "armworker",
                                        ["env", "X=1", "python3", "-m", "armada.cli", "canary-alarm"], run=kw.pop("run", self.fake_run), clock=lambda: self.clock[0], **kw)
 
     def status(self):
         return json.loads((self.tmp / "run" / "status.json").read_text())
+
+    def rules(self):
+        return "".join(f"-w {f} -p r -k arm-canary\n" for f in self.decoys)
 
     def alarms(self):
         return [c for c in self.calls if c[0] == "runuser"]
@@ -87,7 +93,7 @@ class Watch(unittest.TestCase):
         w = self.watch()
         w.check()
         self.assertTrue(self.rules_loaded[0])
-        self.assertIn("decoy1", (self.tmp / "audit.rules").read_text())
+        self.assertEqual((self.tmp / "audit.rules").read_text(), self.rules())
         self.assertEqual(self.status(), {"ts": 1000, "monitoring": True, "reason": ""})
         self.assertEqual(oct((self.tmp / "run" / "status.json").stat().st_mode & 0o777), "0o644")
         self.assertEqual(oct((self.tmp / "watch").stat().st_mode & 0o777), "0o700")                   # its bookkeeping is root-only
@@ -163,28 +169,81 @@ class Watch(unittest.TestCase):
         self.assertTrue(self.status()["monitoring"])
 
     def test_no_decoys_yet_is_a_stated_state_not_an_error(self):
-        (self.state / "canary.json").unlink()
+        for f in self.decoys:
+            Path(f).unlink()
         self.assertEqual(self.watch().check(), 0)
         self.assertFalse(self.status()["monitoring"])
         self.assertIn("no decoy files planted yet", self.status()["reason"])
 
-    def test_an_older_canary_file_without_a_file_list_falls_back_to_the_workers_home(self):
-        (self.state / "canary.json").write_text(json.dumps({"tokens": ["x"]}))
-        w = self.watch(worker_home="/home/w")
-        self.assertEqual(w.files(), ["/home/w/.aws/credentials", "/home/w/.git-credentials"])
-        self.assertEqual(self.watch().files(), [])
+    def test_the_watch_list_does_not_come_from_the_state_folder(self):
+        for content in (json.dumps({"files": ["/other/path"]}), "not json", None):
+            f = self.state / "canary.json"
+            f.unlink(missing_ok=True)
+            if content is not None:
+                f.write_text(content)
+            (self.tmp / "audit.rules").unlink(missing_ok=True)
+            self.watch().check()
+            self.assertEqual((self.tmp / "audit.rules").read_text(), self.rules(), content)
 
-    def test_only_absolute_paths_from_the_state_file_are_watched(self):
-        (self.state / "canary.json").write_text(json.dumps({"files": ["/ok/path", "relative", 5, "x/y"]}))
-        self.assertEqual(self.watch().files(), ["/ok/path"])
+    def test_a_rules_file_with_other_content_is_replaced_even_when_the_rules_are_loaded(self):
+        self.rules_loaded[0] = True
+        (self.tmp / "audit.rules").write_text(self.rules() + "-w /extra\x1b -p wa -k other\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.watch().check()
+        self.assertEqual((self.tmp / "audit.rules").read_text(), self.rules())
+        self.assertIn(["augenrules", "--load"], self.calls)
+        self.assertIn("-w /extra\\x1b -p wa -k other", err.getvalue())                                 # escaped
+        self.assertNotIn("\x1b", err.getvalue())
+        self.assertEqual(self.alarms(), [])
+        self.calls.clear()
+        self.watch().check()
+        self.assertNotIn(["augenrules", "--load"], self.calls)                                          # once only
+
+    def test_an_existing_rules_file_is_replaced_even_without_auditctl(self):
+        (self.tmp / "audit.rules").write_text("-w /extra -p r -k other\n")
+
+        def no_auditd(*cmd, **kw):
+            raise FileNotFoundError(cmd[0])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.watch(run=no_auditd).check()
+        self.assertEqual((self.tmp / "audit.rules").read_text(), self.rules())
+
+    def test_a_missing_or_linked_decoy_is_not_monitoring_but_reads_still_alarm(self):
+        def missing():
+            Path(self.decoys[1]).unlink()
+            return self.decoys[1]
+
+        def linked_file():
+            Path(self.decoys[1]).unlink()
+            Path(self.decoys[1]).symlink_to(self.decoys[0])
+            return self.decoys[1]
+
+        def linked_folder():
+            (self.home / ".aws").rename(self.home / "moved")
+            (self.home / ".aws").symlink_to(self.home / "moved")
+            return str(self.home / ".aws")
+
+        def all_gone():
+            for f in self.decoys:
+                Path(f).unlink()
+            return "no decoy files"
+
+        for i, change in enumerate((missing, linked_file, linked_folder, all_gone)):
+            self.setUp()
+            expected = change()
+            self.ausearch = done(0, SAMPLE)
+            self.watch().check()
+            self.assertFalse(self.status()["monitoring"], i)
+            self.assertIn(expected, self.status()["reason"], i)
+            self.assertEqual(len(self.alarms()), 1, i)
 
 
 class RealPlanting(unittest.TestCase):
     def test_the_watcher_follows_exactly_what_the_worker_planted(self):
         state, home = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
         guard.plant_canaries(state, home)
-        w = canarywatch.CanaryWatch(state, state / "s.json", state / "w", state / "r", "u", ["x"], run=lambda *c, **k: done(0))
-        self.assertEqual(w.files(), [str(home / ".aws" / "credentials"), str(home / ".git-credentials")])
+        self.assertEqual(guard.decoy_files(home), json.loads((state / "canary.json").read_text())["files"])
 
 
 class FromConfig(unittest.TestCase):
@@ -193,7 +252,7 @@ class FromConfig(unittest.TestCase):
         w = canarywatch.from_config(cfg)
         self.assertEqual(w.worker_user, "runner1")
         self.assertEqual(w.alarm_argv, ["env", "PYTHONPATH=/opt/homect/lib", "ARM_CONFIG=/etc/homect/armada.toml", "/usr/bin/python3", "-m", "armada.cli", "canary-alarm"])
-        self.assertEqual((str(w.state), str(w.status_file), str(w.rules_file)), ("/var/lib/homect/state", "/run/homect/canary-watch.json", "/etc/audit/rules.d/60-homect.rules"))
+        self.assertEqual((str(w.worker_home), str(w.status_file), str(w.rules_file)), ("/home/runner1", "/run/homect/canary-watch.json", "/etc/audit/rules.d/60-homect.rules"))
         self.assertEqual(str(w.book_dir), "/var/lib/homect-watch")
 
 
