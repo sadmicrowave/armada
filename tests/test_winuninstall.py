@@ -6,6 +6,7 @@ import unittest
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import support  # noqa: F401
 from armada import config
@@ -59,6 +60,21 @@ class Script(unittest.TestCase):
         self.assertIn("profile_left", self.s)
         self.assertLess(self.s.index("Remove-CimInstance"), self.s.index("Remove-LocalUser"))
         self.assertIn('$_.LocalPath -like "*\\$u"', self.s)               # found by its folder, so a second run still finds it after the account is gone
+
+    def test_a_profile_windows_cannot_remove_loses_its_folder_then_its_keys_and_only_when_not_in_use(self):
+        s = self.s
+        for guard in ("-not $_.Special", "$_.Loaded", "HKEY_USERS", "$why = 'in use'; break", "(Split-Path $path -Parent) -eq $home0", "(Split-Path $path -Leaf) -eq $u"):
+            self.assertLess(s.index(guard), s.index("Remove-Item -LiteralPath $k"), guard)
+        self.assertLess(s.index("rmdir /s /q $path"), s.index("Remove-Item -LiteralPath $k"))          # a folder that stays keeps its keys, so a rerun finds it
+        self.assertIn(r'"$list\$s", "$list\$s.bak"', s)
+        self.assertIn("Select-Object -Unique", s)                                                     # Windows lists the broken one twice
+
+    def test_the_real_error_and_a_folder_left_behind_are_reported(self):
+        self.assertIn("$err = $_.Exception.Message", self.s)
+        self.assertIn("$done.profile_error = $err", self.s)
+        self.assertIn("$why = 'folder left'", self.s)
+        self.assertLess(self.s.index("rmdir /s /q"), self.s.index("$path = Join-Path $home0 $u"))   # a guessed folder is only named, never deleted
+        self.assertIn("$done.profile_left = if ($path) { $path } else { $s }", self.s)
 
     def test_the_script_ends_with_a_blank_line_and_prints_one_result_line(self):
         self.assertTrue(self.s.endswith("\n\n"))
@@ -161,6 +177,41 @@ class Run(unittest.TestCase):
         self.assertEqual(rep[-1][1], "partial")
         self.assertIn("win", workers_mod.load_list(self.wfile))
         self.assertTrue(Path(self.cfg.source).exists() and self.home.exists())
+
+    def card(self, **left):
+        out = []
+        answers = [(m, dict(a, **left) if m == "$keepData" else a) for m, a in ANSWERS]
+
+        def run(argv, text):
+            if "'CT-RESULT ' + '{}'" in text:
+                return 0, "CT-RESULT {}"
+            for m, a in answers:
+                if m in text:
+                    return 0, "CT-RESULT " + json.dumps(a)
+        a = SimpleNamespace(remove_account=False, yes=True, apply=True, keep_data=False)
+        with mock.patch.object(cli, "emit", lambda *x, **k: out.append(repr((x, k)))):
+            rc = cli.windows_uninstall_command(a, self.cfg, None, lambda m: None, runner=run)
+        return rc, "".join(out)
+
+    def test_a_profile_windows_cannot_remove_shows_its_words_and_the_key_to_delete(self):
+        rc, text = self.card(profile_left="C:/Users/armworker", profile_why="failed", profile_error="cannot find the file", profile_sid="S-1-5-21-9")
+        self.assertEqual(rc, 1)
+        for want in ("cannot find the file", "ProfileList", "S-1-5-21-9", ".bak"):
+            self.assertIn(want, text)
+        self.assertNotIn("Restart", text)
+        self.assertIn("win", workers_mod.load_list(self.wfile))
+
+    def test_a_profile_in_use_says_restart(self):
+        rc, text = self.card(profile_left="C:/Users/armworker", profile_why="in use")
+        self.assertEqual(rc, 1)
+        self.assertIn("Restart", text)
+
+    def test_a_folder_left_behind_finishes_the_removal_and_names_it(self):
+        rc, text = self.card(profile_left="C:/Users/armworker", profile_why="folder left")
+        self.assertEqual(rc, 0)
+        self.assertIn("C:/Users/armworker", text)
+        self.assertIn("WARNING", text)
+        self.assertNotIn("win", workers_mod.load_list(self.wfile))
 
     def test_a_failing_step_names_the_step_and_keeps_the_real_error_and_nothing_here_is_forgotten(self):
         with self.assertRaises(SetupError) as cm:

@@ -20,7 +20,7 @@ $root = [Environment]::ExpandEnvironmentVariables('{root}')
 $u = '{user}'
 $keepData = ${'true' if keep_data else 'false'}
 {PY_REGISTRATION}
-$done = [ordered]@{{python = 'absent'; rights = 0; profile = $false; profile_left = ''; account = $false; folders = @(); kept = @()}}
+$done = [ordered]@{{python = 'absent'; rights = 0; profile = $false; profile_left = ''; profile_why = ''; profile_error = ''; profile_sid = ''; account = $false; folders = @(); kept = @()}}
 try {{
   $task = Get-ScheduledTask -TaskName 'armada-worker' -ErrorAction SilentlyContinue
   if ($task) {{ Fail 'task' 'the worker task still exists; remove it first' }}
@@ -33,13 +33,41 @@ try {{
   # 2. The rights the setup set for the worker and the mailbox account: take out the entries whose account no longer exists (this account too, once it is gone).
   $acct = Get-LocalUser -Name $u -ErrorAction SilentlyContinue
   $sid = if ($acct) {{ $acct.SID.Value }} else {{ '' }}
-  # The profile can stay loaded for a few seconds after the start task is gone (Windows ends the logon session late), so removing it is retried; the account is removed either way, and a profile that is still
-  # in use is reported, not an error: the same command run again removes it (it is found by its folder, not by the account).
+  # One SID at a time. A loaded profile (the logon session can end a few seconds after the start task is gone) is retried, then left. One that is not loaded and that Windows cannot remove (error 0x80070002: both
+  # ProfileList\\<SID> and <SID>.bak, or no ProfileImagePath) is removed by hand: its folder first, then those two keys. A folder is only ever deleted when it is the worker's own, directly in the profiles folder.
+  $list = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList'
+  $home0 = [Environment]::ExpandEnvironmentVariables((Get-ItemProperty -LiteralPath $list).ProfilesDirectory)
+  $all = @(Get-CimInstance Win32_UserProfile)
+  $other = @($all | Where-Object {{ $_.SID -ne $sid }} | Where-Object {{ try {{ ([Security.Principal.SecurityIdentifier]$_.SID).Translate([Security.Principal.NTAccount]) | Out-Null; $true }} catch {{ $false }} }})
+  $sids = @($all | Where-Object {{ -not $_.Special -and (($sid -and $_.SID -eq $sid) -or ($_.LocalPath -like "*\\$u" -and @($other | ForEach-Object {{ $_.SID }}) -notcontains $_.SID -and @($other | ForEach-Object {{ $_.LocalPath }}) -notcontains $_.LocalPath)) }} | ForEach-Object {{ $_.SID }} | Select-Object -Unique)
   $deadline = (Get-Date).AddSeconds(40)
-  while ($true) {{
-    $prof = @(Get-CimInstance Win32_UserProfile | Where-Object {{ $_.LocalPath -like "*\\$u" -or ($sid -and $_.SID -eq $sid) }})
-    if (-not $prof) {{ break }}
-    try {{ $prof | Remove-CimInstance; $done.profile = $true; break }} catch {{ if ((Get-Date) -gt $deadline) {{ $done.profile_left = $prof[0].LocalPath; break }}; Start-Sleep -Seconds 3 }}
+  foreach ($s in $sids) {{
+    $path = ''; $why = ''; $err = ''; $tries = 0
+    while ($true) {{
+      $prof = @(Get-CimInstance Win32_UserProfile | Where-Object {{ $_.SID -eq $s }})
+      if (-not $prof) {{ break }}
+      if ($prof[0].LocalPath) {{ $path = $prof[0].LocalPath }}
+      try {{ $prof | Remove-CimInstance; $done.profile = $true; break }} catch {{ $err = $_.Exception.Message }}
+      $tries++
+      $busy = @($prof | Where-Object {{ $_.Loaded }}).Count -or (Test-Path "Registry::HKEY_USERS\\$s")
+      if ($busy -and (Get-Date) -gt $deadline) {{ $why = 'in use'; break }}
+      if ($busy -or $tries -lt 2) {{ Start-Sleep -Seconds 3; continue }}
+      try {{
+        if ($path -and (Test-Path -LiteralPath $path) -and (Split-Path $path -Parent) -eq $home0 -and (Split-Path $path -Leaf) -eq $u) {{ & cmd.exe /c rmdir /s /q $path }}          # rmdir removes a link, never what it points at
+        if ($path -and (Test-Path -LiteralPath $path)) {{ $why = 'failed' }}                                                                                                # the keys stay, so a second run still finds it
+        else {{
+          foreach ($k in "$list\\$s", "$list\\$s.bak") {{ if (Test-Path -LiteralPath $k) {{ Remove-Item -LiteralPath $k -Recurse -Force }} }}
+          $done.profile = $true
+        }}
+      }} catch {{ $why = 'failed'; $err = $_.Exception.Message }}
+      break
+    }}
+    if (-not $path -and (Test-Path -LiteralPath (Join-Path $home0 $u))) {{ $path = Join-Path $home0 $u }}                              # no folder on record: name the usual one, never delete it on a guess
+    # Windows can report success and still leave the folder (a file held open): say so, since no later run can find it.
+    if (-not $why -and $path -and (Test-Path -LiteralPath $path)) {{ $why = 'folder left'; $err = '' }}
+    if ($why -and ($why -ne 'folder left' -or $done.profile_why -in '', 'folder left')) {{
+      $done.profile_why = $why; $done.profile_error = $err; $done.profile_sid = $s; $done.profile_left = if ($path) {{ $path }} else {{ $s }}
+    }}
   }}
   if ($acct) {{ Remove-LocalUser -Name $u; $done.account = $true }}
   $cfg = Join-Path $env:TEMP 'arm-rights-out.inf'; $db = Join-Path $env:TEMP 'arm-rights-out.sdb'

@@ -28,6 +28,7 @@ class WindowsUninstall:
         self.dry_run, self.keep_data, self.confirm = dry_run, keep_data, confirm
         self.root = windows_root(cfg)
         self.report = []
+        self.worker_result = {}
 
     def mail_account(self):
         return f"{self.name}-mail"
@@ -60,8 +61,9 @@ class WindowsUninstall:
         self.report.append(("mailbox account", "removed" if m.get("removed") else "already gone", ""))
         w = self.step("worker", lambda: winremove.remove(self.run, root=self.root, user=self.worker_user, keep_data=self.keep_data))
         self.report.append(("worker", "removed", f"Python {w.get('python')}; {len(w.get('folders') or [])} folders; account {'removed' if w.get('account') else 'already gone'}"
-                            + (f"; kept {', '.join(w['kept'])}" if w.get("kept") else "") + (f"; its profile folder {w['profile_left']} is still held by Windows" if w.get("profile_left") else "")))
-        if w.get("profile_left"):                           # Windows still holds the worker's profile (it lets go at the next restart): keep this computer's side so the same command can finish the job
+                            + (f"; kept {', '.join(w['kept'])}" if w.get("kept") else "") + (f"; profile {w['profile_left']} left ({w.get('profile_why')})" if w.get("profile_left") else "")))
+        self.worker_result = w
+        if w.get("profile_left") and w.get("profile_why") != "folder left":          # still listed by Windows: keep this computer's side so the same command can finish the job
             self.report.append(("removal", "partial", w["profile_left"]))
             return self.report
         self.tidy()

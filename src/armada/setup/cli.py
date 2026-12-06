@@ -283,11 +283,22 @@ def windows_uninstall_command(a, cfg, ask, say, runner=None):
     if status == "declined":
         emit("Not removed", "You answered no, or there was nobody to ask.", tag="STOPPED", color=YELLOW)
         return 1
+    w = run.worker_result
+    again = "arm-setup uninstall --worker " + cfg.identity.name + " --apply" + (" --keep-data" if a.keep_data else "")
     if status == "partial":
-        emit("The Windows worker is removed except its profile folder", *facts, "Windows keeps the worker account's profile in use until the computer restarts, so that one folder is still there. Nothing on this computer was forgotten yet, so the same command finishes the job.",
-             tag="WARNING", color=YELLOW, steps=["Restart the Windows computer.", "Run the command again."], steps_label="What to do", run_label="Finish the removal", run="arm-setup uninstall --worker " + cfg.identity.name + " --apply" + (" --keep-data" if a.keep_data else ""))
+        error = [("Windows said", w["profile_error"])] if w.get("profile_error") else []
+        if w.get("profile_why") == "failed":
+            key = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + w["profile_sid"]
+            text = "Windows could not remove the worker's profile. Nothing on this computer was forgotten yet."
+            steps = ["On the Windows computer, as an administrator, delete the profile folder if it is still there.", f"Delete the registry key {key}, and the same key ending .bak if there is one.", "Run the command again."]
+        else:
+            text = "Windows keeps the worker account's profile in use until the computer restarts. Nothing on this computer was forgotten yet, so the same command finishes the job."
+            steps = ["Restart the Windows computer.", "Run the command again."]
+        emit("The Windows worker is removed except its profile", *facts, ("Profile", w["profile_left"]), *error, text, tag="WARNING", color=YELLOW, steps=steps, steps_label="What to do", run_label="Finish the removal", run=again)
         return 1
-    emit("The Windows worker is removed", *facts, "Your GitHub repositories, Windows itself and the administrator account were not touched.", tag="DONE", color=GREEN, run_label="Set it up again", run="arm-setup add-worker " + cfg.server.host)
+    left = w.get("profile_left")
+    emit("The Windows worker is removed", *facts, *([("Folder left", left), "Windows removed the profile but not this folder (a file in it was in use, or Windows had no record of it). Delete it by hand; running the removal again will not find it."] if left else []),
+         "Your GitHub repositories, Windows itself and the administrator account were not touched.", tag="WARNING" if left else "DONE", color=YELLOW if left else GREEN, run_label="Set it up again", run="arm-setup add-worker " + cfg.server.host)
     return 0
 
 

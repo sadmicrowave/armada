@@ -18,7 +18,7 @@ Windows itself, OpenSSH, the administrator account, your GitHub repositories (de
 
 ## How another user reaches the same state (rule 8)
 
-An interrupted removal: every step only removes what is still there, so running it again finishes it, and a failing step names itself and keeps the real error. A computer that is off: named before anything is removed. A worker removed by hand: each step says "already gone".
+An interrupted removal: every step only removes what is still there, so running it again finishes it, and a failing step names itself and keeps the real error. A computer that is off: named before anything is removed. A worker removed by hand: each step says "already gone". A stale profile Windows cannot remove (both `ProfileList\<SID>` and `<SID>.bak`, or no `ProfileImagePath`): folder first, then the keys, only when not loaded; otherwise the real error and the manual step. A folder left after a removal that reported success: the uninstall finishes and names it.
 
 ## Not covered
 
