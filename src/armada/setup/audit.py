@@ -40,6 +40,9 @@ def run(host, cfg, say=None):
     ping = host.run(["python3", "-c", PING, cfg.path("helper_socket")])          # every worker: the helper holds the lockdown record
     answered = ping.ok and '"refused"' in (ping.out or "")
     rows.append(("the root-level helper answers", answered, "ok" if answered else "it did not start: " + ((ping.out or "").strip()[-160:] or "no answer") + f"  (see: journalctl -u {cfg.identity.name}-helper@*)"))
+    unit = cfg.unit("helper-lock.socket")
+    listening = host.run(["systemctl", "is-active", unit]).ok
+    rows.append(("the lockdown socket is listening", listening, "ok" if listening else f"{unit} is not running; run on the worker: sudo systemctl start {cfg.unit('registry-sync.service')} (if it still is not, install the release again)"))
     if has_actions:                                      # root-level actions are only as safe as the sandbox they run in
         from .. import helper
 

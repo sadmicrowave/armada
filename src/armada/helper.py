@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 
 from . import actions, approvals, jobs, registry
-from .util import iso, parse_iso
+from .util import iso
 
 MAX_REQUEST = 262144
 MAX_OUTPUT = 20000
@@ -74,8 +74,7 @@ def _clean(record):
     out = {k: str(record[k])[:300] for k in ("kind", "job", "class", "detail", "reason") if record.get(k) is not None}
     rules = record.get("rules")
     out["rules"] = [str(r)[:80] for r in rules[:20]] if isinstance(rules, list) else []
-    since = record.get("since")
-    out["since"] = since if isinstance(since, str) and len(since) <= 40 and parse_iso(since) else iso()
+    out["since"] = iso()                                      # the record's time is root's own
     return out
 
 
@@ -84,6 +83,8 @@ def hold(cfg, record, folder=None):
     folder = folder or state_dir(cfg)
     folder.mkdir(parents=True, exist_ok=True)
     os.chmod(folder, 0o711)                                  # the worker may open the record by name, not list the folder
+    if (folder / "lockdown").exists():
+        return False
     doc = _clean(record)
     tmp = folder / f".lockdown.{os.getpid()}"
     tmp.write_text(json.dumps(doc))
@@ -96,6 +97,25 @@ def hold(cfg, record, folder=None):
         tmp.unlink()
     _note(folder, {"event": "lock", **doc})
     return True
+
+
+def serve_locks(conn, cfg, log=lambda m: None, idle_s=60):
+    """Take lock requests as datagrams. The socket's mode (root and the worker's group) limits who may send, and locking needs no approval. Returns when idle, so the next request starts the installed code afresh."""
+    conn.settimeout(idle_s)
+    while True:
+        try:
+            data = conn.recv(65536)
+        except socket.timeout:
+            return
+        try:
+            try:
+                took = hold(cfg, json.loads(data))
+            except (ValueError, RecursionError):              # not understood: still a request to lock
+                took = hold(cfg, None)
+            if took:
+                log("locked down")
+        except OSError as e:                                  # the sender sees no record and tries again
+            log(f"could not hold the lockdown: {e}")
 
 
 def release(cfg, by):
@@ -243,6 +263,9 @@ def main():
     from . import config
     cfg = config.load()
     conn = socket.socket(fileno=os.dup(0))
+    if sys.argv[1:] == ["--locks"]:
+        serve_locks(conn, cfg, log=lambda m: print(f"arm-helper: {m}", file=sys.stderr))      # output: log (the journal)
+        return 0
     pid, uid, gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
     data = read_all(conn)
     if len(data) > MAX_REQUEST:

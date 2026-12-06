@@ -1,7 +1,9 @@
 """A lockdown the worker account cannot clear: the root helper's record, the signed unlock, root's unlock, and the upgrade."""
 import json
 import os
+import socket
 import sys
+import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -9,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: E402,F401
-from armada import alerts, approvals, guard, helper, update  # noqa: E402
+from armada import alerts, approvals, guard, helper, privileged, update  # noqa: E402
 from test_helper import HelperFixture, WORKER_UID  # noqa: E402
 
 SINCE = "2026-11-17T00:00:00Z"
@@ -62,18 +64,22 @@ class Held(Fixture):
         self.assertIsNone(self.lock.locked())
         self.assertFalse(helper.lock_file(self.cfg).exists())
 
-    def test_an_old_order_cannot_be_matched_again_by_asking_to_lock_with_its_since(self):
-        for unlock in (lambda order: self.lock.clear(order=order), lambda order: helper.release(self.cfg, "root")):
-            self.ask({"op": "lock", "record": {"since": SINCE}})
+    def test_the_record_carries_the_helpers_own_time(self):
+        self.ask({"op": "lock", "record": {"since": SINCE}})
+        self.assertNotEqual(self.lock.held()["since"], SINCE)
+        answer = self.ask({"op": "unlock", "order": self.order(lock=SINCE)})
+        self.assertEqual(answer["status"], "refused")
+        self.assertTrue(helper.lock_file(self.cfg).exists())
+
+    def test_an_order_is_good_for_one_unlock_even_within_the_same_second(self):
+        with mock.patch.object(helper, "iso", return_value=SINCE):
+            self.engage()
             order = self.order(lock=SINCE)
-            unlock(order)
-            self.ask({"op": "lock", "record": {"since": SINCE}})
-            answer = self.ask({"op": "unlock", "order": order})
-            self.assertEqual(answer["status"], "refused")
-            self.assertIn("already unlocked", answer["note"])
-            self.assertTrue(helper.lock_file(self.cfg).exists())
-            helper.release(self.cfg, "test")
-            (helper.state_dir(self.cfg) / "lockdown.log").unlink()
+            helper.release(self.cfg, "root")
+            self.engage()
+        answer = self.ask({"op": "unlock", "order": order})
+        self.assertIn("already unlocked", answer["note"])
+        self.assertTrue(helper.lock_file(self.cfg).exists())
 
     def test_a_deeply_nested_lock_file_still_means_locked(self):
         self.lock.file.write_text("[")
@@ -135,7 +141,7 @@ class Upgrade(Fixture):
     def test_an_existing_lockdown_is_carried_over_once(self):
         self.lock.file.write_text(json.dumps({"kind": "breach", "since": SINCE}))
         self.assertEqual(self.sync(), "started")
-        self.assertEqual(self.lock.held()["since"], SINCE)
+        self.assertEqual(self.lock.held()["kind"], "breach")
         self.assertEqual(os.stat(helper.state_dir(self.cfg)).st_mode & 0o777, 0o711)
         helper.release(self.cfg, "test")
         self.sync()
@@ -154,6 +160,63 @@ class Upgrade(Fixture):
         self.sync()
         self.assertNotIn("detail", self.lock.held())
         self.assertIn("could not be read", self.lock.held()["reason"])
+
+    def test_missing_lock_units_are_written_from_the_installed_release(self):
+        prefix = str(self.d / "root")
+        etc = update._dest(prefix, "/etc/systemd/system")
+        etc.mkdir(parents=True, exist_ok=True)
+        update._dest(prefix, self.cfg.path("source_clone")).mkdir(parents=True)
+        mark = update._dest(prefix, self.cfg.path("installed_rev"))
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("abc1234\n")
+        templates = Path(__file__).resolve().parents[1] / "templates" / "systemd"
+        calls = []
+
+        def git(argv):
+            return 0, (templates / argv[-1].rsplit("/", 1)[1]).read_text()
+        for _ in range(2):                                    # the second time there is nothing to write
+            update.add_lock_units(self.cfg, systemctl=lambda *a: calls.append(a), prefix=prefix, run=git)
+        self.assertEqual(calls, [("daemon-reload",)])
+        self.assertIn("--locks", (etc / self.cfg.unit("helper-lock.service")).read_text())
+        started = []
+        update.sync_helper_socket(self.cfg, systemctl=lambda *a: started.append(a[-1]), prefix=prefix)
+        self.assertEqual(started, [self.cfg.unit("helper.socket"), self.cfg.unit("helper-lock.socket")])
+
+
+@unittest.skipUnless(hasattr(socket, "AF_UNIX"), "unix sockets")
+class Datagrams(Fixture):
+    def serve(self, *messages):
+        here, there = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        with here, there:
+            for m in messages:
+                here.send(m)
+            helper.serve_locks(there, self.cfg, idle_s=0.2)
+
+    def test_a_request_is_held_and_a_repeat_writes_nothing(self):
+        self.serve(b'{"kind": "breach"}', b'{"kind": "quarantine"}')
+        self.assertEqual(self.lock.held()["kind"], "breach")
+        self.assertEqual(len((helper.state_dir(self.cfg) / "lockdown.log").read_text().splitlines()), 1)
+
+    def test_a_request_that_cannot_be_read_still_locks(self):
+        for bad in (b"zzz", b"\xff", b"[" * 60000 if sys.platform == "linux" else b"[", b'{"detail": "' + b"a" * 1000):
+            self.serve(bad)
+            self.assertIsNotNone(self.lock.held())
+            helper.release(self.cfg, "test")
+
+    def test_the_worker_sends_a_datagram_and_falls_back_to_the_stream(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:        # a unix socket path must be short
+            path, held, streamed = f"{d}/l.sock", Path(d) / "held", []
+            ask = lambda request: privileged.ask_lockdown("stream", path, held, request, wait=0.3, send=lambda p, r: streamed.append(r) or {"status": "error"})   # noqa: E731
+            lock = {"op": "lock", "record": {"kind": "breach"}}
+            self.assertEqual(ask(lock)["status"], "error")        # no socket
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as server:
+                server.bind(path)
+                self.assertEqual(ask(lock)["status"], "error")    # taken, but no record appeared
+                self.assertEqual(json.loads(server.recv(65536)), {"kind": "breach"})
+                held.touch()
+                self.assertEqual(ask(lock)["status"], "ok")
+                ask({"op": "unlock", "order": "x"})
+            self.assertEqual([r["op"] for r in streamed], ["lock", "lock", "unlock"])
 
 
 if __name__ == "__main__":

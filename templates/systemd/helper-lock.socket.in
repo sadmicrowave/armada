@@ -1,0 +1,11 @@
+[Unit]
+Description={{name}} lockdown socket (the worker asks root to hold a lockdown)
+
+[Socket]
+ListenDatagram=/run/{{name}}-helper-lock.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup={{worker_user}}
+
+[Install]
+WantedBy=sockets.target

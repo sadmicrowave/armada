@@ -508,7 +508,7 @@ class Config:
             "state": f"{p.state_root}/state", "queue_clone": f"{p.state_root}/queue", "results_clone": f"{p.state_root}/results",
             "registry": f"{p.config}/registry.yaml", "secrets": f"{p.config}/secrets.env", "installed_rev": f"{p.config}/installed-rev",
             "allowed_signers": f"{p.config}/allowed_signers", "approvers": f"{p.config}/approvers", "config_file": f"{p.config}/armada.toml",
-            "watch_state": f"{p.state_root}-watch", "run_dir": f"{p.state_root}/run" if _is_windows_path(p.code) else f"/run/{n}", "helper_socket": f"{p.state_root}/run/helper.sock" if _is_windows_path(p.code) else f"/run/{n}-helper.sock", "helper_state": f"{p.state_root}-helper", "source_clone": f"{p.state_root}-src", "mailbox": f"{p.state_root}-mail",
+            "watch_state": f"{p.state_root}-watch", "run_dir": f"{p.state_root}/run" if _is_windows_path(p.code) else f"/run/{n}", "helper_socket": f"{p.state_root}/run/helper.sock" if _is_windows_path(p.code) else f"/run/{n}-helper.sock", "helper_state": f"{p.state_root}-helper", "lock_socket": f"/run/{n}-helper-lock.sock", "source_clone": f"{p.state_root}-src", "mailbox": f"{p.state_root}-mail",
             "client_queue": str(Path(p.client_home).expanduser() / "queue"), "client_results": str(Path(p.client_home).expanduser() / "results"),
         }
         return table[what]

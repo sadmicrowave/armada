@@ -39,7 +39,7 @@ SystemCallArchitectures=native"""
 READ_ONLY = ("status", "status --hours *", "show *", "review *", "quarantine", "quarantine *", "output", "output *", "received", "received --last *", "action-hash *", "wake")      # wake changes nothing but when the next check happens
 
 UNITS = ("fetch.service", "fetch.timer", "step.service", "step.timer", "canary.service", "canary.timer", "update.service", "update.timer",
-         "registry-sync.service", "registry-sync.timer", "helper.socket", "helper@.service")
+         "registry-sync.service", "registry-sync.timer", "helper.socket", "helper@.service", "helper-lock.socket", "helper-lock.service")
 BIN_DIR = "/usr/local/bin"
 SBIN_DIR = "/usr/local/sbin"
 WORKER_CMD = "arm-worker"        # the command names never contain the install name, so they stay the same when the install is renamed

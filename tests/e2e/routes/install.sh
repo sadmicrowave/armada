@@ -92,6 +92,7 @@ step "The worker account cannot clear a lockdown"
 as_worker() { runuser -u $WORKER -- env PYTHONPATH=/opt/$NAME/lib ARM_CONFIG=/etc/$NAME/armada.toml "$@"; }
 as_worker python3 -m armada.cli canary-alarm "e2e" >/dev/null 2>&1
 check "the root helper holds the lock" test -f /var/lib/$NAME-helper/lockdown
+check "it was asked on the lockdown socket" bash -c "journalctl -u $NAME-helper-lock.service --no-pager -o cat | grep -q 'locked down'"
 as_worker rm -f /var/lib/$NAME-helper/lockdown 2>/dev/null
 as_worker rm -f /var/lib/$NAME/state/lockdown
 check "the worker account cannot remove the root record" test -f /var/lib/$NAME-helper/lockdown
