@@ -175,7 +175,7 @@ def pinned_worker(cfg, cls):
 def cmd_use(ctx, cfg, a):
     """Show, set or clear which worker this folder's jobs go to (the .armada.toml in the folder, or the nearest one above it; --global: the one for this computer, ~/.armada.toml)."""
     existing = here.global_path() if a.glob else here.find()
-    pins = here.read(existing) if existing and existing.is_file() else here.Pins(here.global_path() if a.glob else Path.cwd().resolve() / here.FILE)
+    pins = here.read(existing) if existing and existing.is_file() else here.Pins(here.global_path() if a.glob else here.cwd().resolve() / here.FILE)
     scope = "this computer" if a.glob else "this folder"
     if a.clear and not a.worker:
         if a.command:
@@ -334,7 +334,12 @@ def add_named_file(files, path, windows):
     problem = file_name_problem(path.name, windows=windows)
     if problem:
         raise refuse.error(problem[0], name=path.name, reason=problem[1])
-    files[path.name] = path.read_text()
+    try:
+        files[path.name] = path.read_text()
+    except UnicodeDecodeError:
+        raise refuse.error("files.not_text", ("File", str(path)), name=path.name)
+    except OSError as e:
+        raise refuse.error("files.unreadable", ("File", str(path)), name=path.name, reason=e.strerror or str(e))
 
 
 def cmd_submit(ctx, a):
@@ -348,7 +353,7 @@ def cmd_submit(ctx, a):
     limits = sub.file_limits(info)
     left = sub.LeftOut()
     recipe = None if a.no_pack else (((info or {}).get("classes") or {}).get(a.cls) or {}).get("submit")
-    a_dir, a_files, a_include, a_exclude, used = off.use_recipe(recipe, a.dir, a.file, a.include, Path.cwd(), exclude=a.exclude)
+    a_dir, a_files, a_include, a_exclude, used = off.use_recipe(recipe, a.dir, a.file, a.include, None, exclude=a.exclude)
     if used:
         emit("Using how this class was profiled", *[(k.capitalize(), ", ".join(v) if isinstance(v, list) else v) for k, v in recipe.items()],
              "Give --dir or --file to choose other files, or --no-pack to send none.", tag="NOTE", color=CYAN)
@@ -363,7 +368,11 @@ def cmd_submit(ctx, a):
     show_left_out(left)
     if a_dir:
         sub.check_not_empty(files, left, a_dir)
-    dplan, roots = None, [Path(a_dir).expanduser().resolve(), Path.cwd()] if a_dir else [Path.cwd()]
+    dplan, roots = None, [Path(a_dir).expanduser().resolve()] if a_dir else []
+    try:
+        roots.append(here.cwd())                                      # only a second place to look for the files: a send that names them in full works from any folder
+    except ClientError:
+        pass
     if files and delta.supported(info) and delta.fits(files, info):             # a worker that keeps files by hash: send the list of the folder and only the files it lacks (a set over its snapshot caps goes the old way)
         dplan = delta.plan(files, info, r, getattr(a, "resend_all", False), delta.modes_of(roots, files))
     pack = sub.plan_pack(ctx.kind, files, info, getattr(a, "no_compress", False), off.own_command_with(a.raw, "--no-compress"), alias.show(ctx.product)) if files and not dplan else sub.Pack()
@@ -959,16 +968,17 @@ def cmd_patch(ctx, a):
     if not text.strip():
         emit("The patch is empty", "The job changed nothing, so there is nothing to apply.", tag="NOTE", color=YELLOW)
         return 0
+    folder = here.cwd()                                               # git apply writes here
     check = subprocess.run(["git", "apply", "--check", "-"], input=text, text=True, capture_output=True)
     if check.returncode:
         raise refuse.error("patch.misfit", reason=check.stderr.strip()[-300:] or "git apply --check refused it.")
-    if not (a.yes or (ctx.is_tty() and ctx.ask(_ui.confirm_prompt(f"Apply {plural(len(p.get('files') or []), 'file')} of changes to {Path.cwd()}?")).strip().lower() == "y")):
+    if not (a.yes or (ctx.is_tty() and ctx.ask(_ui.confirm_prompt(f"Apply {plural(len(p.get('files') or []), 'file')} of changes to {folder}?")).strip().lower() == "y")):
         emit("Not applied", "You answered no, or there was nobody to ask.", tag="STOPPED", color=YELLOW)
         return 1
     done = subprocess.run(["git", "apply", "-"], input=text, text=True, capture_output=True)
     if done.returncode:
         raise refuse.error("patch.apply_failed", steps=[f"Save the patch and read it: arm-run patch {a.id} --out patch.diff"], reason=done.stderr.strip()[-300:])
-    emit("Applied", f"{plural(len(p.get('files') or []), 'file')} changed in {Path.cwd()}. Nothing was committed.", tag="DONE", color=GREEN, run="git diff")
+    emit("Applied", f"{plural(len(p.get('files') or []), 'file')} changed in {folder}. Nothing was committed.", tag="DONE", color=GREEN, run="git diff")
     return 0
 
 
@@ -1111,12 +1121,12 @@ def cmd_profile(ctx, a):
             raise refuse.error("class.name.unusable", ("Name", name), example=off.own_command_with(a.raw, "").replace(f"--name {name}", "--name <another-name>"), reason=bad)
     job = off.build_profile_job(argv, what, expect, est, flags={**spec["flags"], **off.parse_flags(a.flag)}, packages=spec["packages"] + (a.package or []) + (detected.usable() if a.use_detected_packages and detected else []), why=why,
                                 side_effects=side, watch_for=watch, timeout_s=timeout_s, files=files, retry_example=lambda extra: off.own_command_with(a.raw, extra))
+    recipe, recipe_note = off.make_recipe(a.dir, a.include, a.file, here.cwd(), exclude=a.exclude) if files else (None, None)         # before the send: it may refuse
     jid = a.id or sub.new_job_id("profile", r.result_ids())
     cap.check(ctx.fleet(), ctx.max_in_flight, 1)
     sub.push_job(r, jid, job)
     if name:
         ctx.names.remember(jid, name)
-    recipe, recipe_note = off.make_recipe(a.dir, a.include, a.file, Path.cwd(), exclude=a.exclude) if files else (None, None)
     ctx.commands.remember(jid, list(a.raw))
     if recipe:
         ctx.packs.remember(jid, recipe)

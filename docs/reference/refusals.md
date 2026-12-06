@@ -1442,6 +1442,15 @@ Every rule that refuses a job on the job path, defined once in `src/armada/refus
 - **Configured:** not configurable
 - **What to do:** Run the command from the folder the class was profiled in. Or name the folder yourself: `arm-run submit <class> --dir <folder>`.
 
+### `files.dir.unreadable`: That folder cannot be read
+
+- **Text:** {reason}
+- **Protects:** A folder that cannot be listed is said to be unreadable, not reported as an empty selection.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Run `ls -ld` on the folder to see its permissions, then run the same command again. Or name another folder with `--dir`.
+
 ### `pack.recipe.file_missing`: A file this class was profiled with is missing
 
 - **Text:** {reason}
@@ -1450,6 +1459,15 @@ Every rule that refuses a job on the job path, defined once in `src/armada/refus
 - **Depends on:** nothing
 - **Configured:** not configurable
 - **What to do:** Run the command from the folder the class was profiled in. Or send the files yourself: `arm-run submit <class> --dir <folder>`.
+
+### `folder.unreadable`: The folder you are in cannot be read
+
+- **Text:** {reason}
+- **Protects:** A .armada.toml decides where a job goes, so a folder where one cannot be looked for is refused: carrying on could send the job to the wrong worker.
+- **Decided by:** client
+- **Depends on:** nothing
+- **Configured:** not configurable
+- **What to do:** Move to a folder you can read (`cd`), then run the command again. Or, to send a job anyway, name the worker with `--worker`.
 
 ### `result.not_ready`: No result yet
 

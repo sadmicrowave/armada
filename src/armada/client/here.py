@@ -9,6 +9,7 @@ this folder's [commands], then the computer's [commands] (a command dedicated to
 """
 import os
 import re
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,13 +51,34 @@ def global_path():
     return Path(os.path.expanduser("~")) / FILE
 
 
+def _unreadable(e, folder=None):
+    return refuse.error("folder.unreadable", *([("Folder", str(folder))] if folder else []), reason=str(e))
+
+
+def cwd():
+    """The folder you are in, or the folder.unreadable refusal (no permission, or it was deleted). The one way the client asks for it."""
+    folder = None
+    try:
+        folder = Path.cwd()
+        os.stat(os.path.join(folder, "."))                    # Linux still names a folder that may not be entered
+    except OSError as e:
+        raise _unreadable(e, folder)
+    return folder
+
+
 def find(start=None):
     """The nearest folder .armada.toml at or above `start` (the folder you are in), or None. The computer's file in the home folder is the computer layer, never a folder's."""
-    here = Path(start or Path.cwd()).resolve()
+    here = Path(start or cwd()).resolve()
     own = global_path().resolve()
     for d in (here, *here.parents):
         p = d / FILE
-        if p.is_file() and p != own:
+        try:
+            mode = os.stat(p).st_mode                         # not is_file(): from Python 3.14 it calls a file we may not look at "not there"
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            raise _unreadable(e, here)
+        if stat.S_ISREG(mode) and p != own:
             return p
     return None
 
