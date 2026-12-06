@@ -8,16 +8,12 @@ lock the worker for a minute and really sends the security alert.
 import json
 import shlex
 import time
-from .. import helper
+from .. import guard, helper
 from .report import sink as _sink
 
 
 def decoys(host, cfg):
-    try:
-        data = json.loads(host.read(f"{cfg.path('state')}/canary.json") or "{}")
-    except ValueError:
-        return []
-    return [f for f in data.get("files", []) if isinstance(f, str) and f.startswith("/")]
+    return [f for f in guard.decoy_files(cfg.paths.worker_home) if host.exists(f)]
 
 
 def worker_cli(cfg, *args):
@@ -48,7 +44,7 @@ def run(host, cfg, *, say=None, confirm=None, wait_s=150, step_s=5, sleep=time.s
         return False, "you answered no: nothing was done"
     caused = True
     try:
-        host.run(["cat", files[0]])
+        host.run(["head", "-c", "1", files[0]])
         deadline = clock() + wait_s
         while clock() < deadline:
             if host.exists(state):

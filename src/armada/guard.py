@@ -89,11 +89,9 @@ def canary_tokens(state):
         return []
 
 
-def canary_files(state):
-    try:
-        return [f for f in json.loads((Path(state) / "canary.json").read_text()).get("files", []) if isinstance(f, str) and f.startswith("/")]
-    except (OSError, ValueError):
-        return []
+def decoy_files(home):
+    """Where the decoys live. Root callers derive this from the installed config and read nothing from the state folder."""
+    return [str(Path(home) / ".aws" / "credentials"), str(Path(home) / ".git-credentials")]
 
 
 def plant_canaries(state, home, identity="armada"):
@@ -106,7 +104,7 @@ def plant_canaries(state, home, identity="armada"):
     up, mixed = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     aws, gh, sec = "AKIA" + rnd(16, up), "ghp_" + rnd(36, mixed), rnd(40, mixed)
     home = Path(home)
-    creds, gitcreds = home / ".aws" / "credentials", home / ".git-credentials"
+    creds, gitcreds = map(Path, decoy_files(home))
     (home / ".aws").mkdir(mode=0o700, exist_ok=True)
     creds.write_text(f"[default]\naws_access_key_id = {aws}\naws_secret_access_key = {sec}\n")
     gitcreds.write_text(f"https://{identity}:{gh}@github.com\n")
